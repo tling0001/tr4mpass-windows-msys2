@@ -1,13 +1,30 @@
-CC       = cc
+# MSYS2 UCRT64-compatible Makefile for tr4mpass.
+# In the UCRT64 shell, CC defaults to gcc (mingw-w64-ucrt-x86_64-gcc)
+# and `find` resolves to MSYS2's /usr/bin/find.exe.
+
+CC       ?= gcc
 CFLAGS   = -Wall -Wextra -std=c99 -D_GNU_SOURCE -O2
 LDFLAGS  =
+LDLIBS   =
+
+# Windows executables need .exe in MSYS2 / Windows shells; keep EXEEXT
+# empty on non-Windows hosts so POSIX builds stay unchanged.
+ifeq ($(OS),Windows_NT)
+    EXEEXT := .exe
+else
+    EXEEXT :=
+endif
 
 # Library discovery via pkg-config (warn but do not fail if missing)
 PKG_LIBS = libimobiledevice-1.0 libirecovery-1.0 libusb-1.0 \
            libplist-2.0 openssl libcurl libssh2
 
 CFLAGS  += $(shell pkg-config --cflags $(PKG_LIBS) 2>/dev/null)
-LDFLAGS += $(shell pkg-config --libs   $(PKG_LIBS) 2>/dev/null)
+LDLIBS  += $(shell pkg-config --libs   $(PKG_LIBS) 2>/dev/null)
+
+ifeq ($(OS),Windows_NT)
+    LDLIBS += -lws2_32 -liphlpapi -lcrypt32 -lbcrypt
+endif
 
 $(foreach lib,$(PKG_LIBS),$(if $(shell pkg-config --exists $(lib) 2>/dev/null && echo ok),,$(warning Library $(lib) not found by pkg-config)))
 
@@ -43,12 +60,12 @@ endif
 # Auto-discover all C sources under src/
 SRCS     = $(shell find src -name '*.c')
 OBJS     = $(SRCS:.c=.o)
-TARGET   = tr4mpass
+TARGET   = tr4mpass$(EXEEXT)
 
 all: .build-flags $(TARGET)
 
 $(TARGET): .chip-db-canary $(OBJS)
-	$(CC) $(CFLAGS) -o $@ $(OBJS) $(LDFLAGS)
+	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
 %.o: %.c
 	$(CC) $(CFLAGS) -Iinclude -c -o $@ $<
@@ -77,7 +94,7 @@ clean:
 # distro-packaged chip table has legitimately diverged.              #
 # ------------------------------------------------------------------ #
 STRICT_CHIP_DB    ?= 1
-CHIP_DB_CANARY_BIN = tests/chip_db_canary.bin
+CHIP_DB_CANARY_BIN = tests/chip_db_canary$(EXEEXT)
 
 .chip-db-canary: tests/chip_db_canary.c include/device/chip_db_table.h \
                  include/device/chip_db_table_rop.h include/device/chip_db.h
@@ -109,7 +126,7 @@ TEST_SECT_MOCK = tests/test_ramdisk.c tests/test_ssh_jailbreak.c
 
 # Aggregate for the mock build: real section bodies.
 TEST_SECT     = $(TEST_SECT_CORE) $(TEST_SECT_MOCK)
-TEST_TARGET   = tests/run_tests
+TEST_TARGET   = tests/run_tests$(EXEEXT)
 TEST_CFLAGS   = $(CFLAGS) -Iinclude -Itests -DUNIT_TEST
 
 test: $(TEST_TARGET)
@@ -118,7 +135,7 @@ test: $(TEST_TARGET)
 # The hw-independent target replaces the mock-only sections with empty
 # stubs so run_tests still finds run_ramdisk_tests / run_ssh_jailbreak_tests.
 $(TEST_TARGET): $(TEST_SECT_CORE) $(TEST_UNITS) tests/mock_section_stubs.c
-	$(CC) $(TEST_CFLAGS) -o $@ $^
+	$(CC) $(TEST_CFLAGS) $(LDFLAGS) -o $@ $^ $(LDLIBS)
 
 # ------------------------------------------------------------------ #
 # Mock test target: full suite against mocked hardware libraries.     #
@@ -143,7 +160,7 @@ MOCK_SUT_SRCS = $(shell find src -name '*.c' \
                   -not -path 'src/exploit/*' \
                   -not -path 'src/device/usb_dfu.c')
 MOCK_ALL_SRCS = $(TEST_SECT) $(MOCK_SRCS) $(INT_SRCS) $(MOCK_SUT_SRCS)
-MOCK_TARGET   = tests/run_mock_tests
+MOCK_TARGET   = tests/run_mock_tests$(EXEEXT)
 
 # Only link libs that the SUT still needs at runtime and we did NOT mock.
 MOCK_PKG_LIBS = libplist-2.0 openssl
@@ -166,10 +183,15 @@ endif
 ifeq ($(HAVE_IRECV_NOTIFY),1)
     MOCK_CFLAGS += -DTP_IRECV_HAS_NOTIFY_FINISH=1
 endif
-MOCK_LDFLAGS  = $(shell pkg-config --libs $(MOCK_PKG_LIBS) 2>/dev/null)
+MOCK_LDFLAGS  =
+MOCK_LDLIBS   = $(shell pkg-config --libs $(MOCK_PKG_LIBS) 2>/dev/null)
+
+ifeq ($(OS),Windows_NT)
+    MOCK_LDLIBS += -lws2_32
+endif
 
 test-mocks: $(MOCK_TARGET)
 	./$(MOCK_TARGET)
 
 $(MOCK_TARGET): $(MOCK_ALL_SRCS)
-	$(CC) $(MOCK_CFLAGS) -o $@ $^ $(MOCK_LDFLAGS)
+	$(CC) $(MOCK_CFLAGS) $(MOCK_LDFLAGS) -o $@ $^ $(MOCK_LDLIBS)
