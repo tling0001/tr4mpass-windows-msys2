@@ -1,0 +1,39 @@
+name: Windows UCRT64 diagnostics
+
+on:
+  push:
+    branches:
+      - windows-ucrt64-diagnostics
+  pull_request:
+    branches:
+      - windows-ucrt64-diagnostics
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-device-inventory:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up MSYS2 UCRT64
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+
+      - name: Build read-only device inventory
+        run: |
+          gcc --version
+          gcc -std=c11 -Wall -Wextra -Wpedantic -O2 \
+            windows/ucrt64-diagnostics/device_inventory.c \
+            -o windows/ucrt64-diagnostics/device_inventory.exe \
+            -lsetupapi
