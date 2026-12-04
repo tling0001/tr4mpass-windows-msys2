@@ -17,6 +17,29 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+
+static int set_env_var(const char *name, const char *value)
+{
+    if (!name || !value)
+        return -1;
+    if (!SetEnvironmentVariableA(name, value))
+        return -1;
+    return 0;
+}
+#else
+static int set_env_var(const char *name, const char *value)
+{
+    if (!name || !value)
+        return -1;
+    return setenv(name, value, 1);
+}
+#endif
+
 /* -------------------------------------------------------------- */
 /* Flag table                                                     */
 /* -------------------------------------------------------------- */
@@ -83,8 +106,8 @@ static int apply_env(const char *env_name, const char *value)
 {
     if (!env_name || !value)
         return -1;
-    if (setenv(env_name, value, 1) != 0) {
-        log_error("setenv(%s) failed", env_name);
+    if (set_env_var(env_name, value) != 0) {
+        log_error("set_env_var(%s) failed", env_name);
         return -1;
     }
     log_debug("cli_flags: %s <- %s", env_name,

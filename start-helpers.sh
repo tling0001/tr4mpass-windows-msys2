@@ -195,7 +195,7 @@ install_deps() {
                 case "$LINUX_PM" in
                     apt)    sudo apt-get update -qq && sudo apt-get install -y pkg-config ;;
                     dnf)    sudo dnf install -y pkg-config ;;
-                    pacman) sudo pacman -S --needed --noconfirm pkgconf ;;
+                    pacman)  pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-pkgconf ;;
                     zypper) sudo zypper install -y pkg-config ;;
                     apk)    sudo apk add --no-cache pkgconfig ;;
                 esac
@@ -385,7 +385,7 @@ ensure_usbmuxd() {
     if ! pgrep -x usbmuxd >/dev/null 2>&1; then
         msg_info "usbmuxd not running, attempting to start it..."
         # -n = non-interactive: fail immediately instead of prompting
-        sudo -n usbmuxd 2>/dev/null || usbmuxd 2>/dev/null || true
+        usbmuxd -n 2>/dev/null || usbmuxd 2>/dev/null || true
         sleep 1
         if pgrep -x usbmuxd >/dev/null 2>&1; then
             msg_ok "usbmuxd started."
