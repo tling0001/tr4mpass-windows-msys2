@@ -9,10 +9,7 @@
 #include <setupapi.h>
 
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-
-#pragma comment(lib, "setupapi.lib")
 
 static int contains_apple_marker(const char *description, const char *hardware_ids)
 {
@@ -23,7 +20,7 @@ static int contains_apple_marker(const char *description, const char *hardware_i
 static void print_property(HDEVINFO devices, SP_DEVINFO_DATA *device,
                            DWORD property, const char *label)
 {
-    char buffer[4096];
+    char buffer[4096] = {0};
     DWORD type = 0;
     DWORD required = 0;
 
@@ -56,7 +53,8 @@ int main(void)
     HDEVINFO devices = SetupDiGetClassDevsA(
         NULL, NULL, NULL, DIGCF_ALLCLASSES | DIGCF_PRESENT);
     SP_DEVINFO_DATA device;
-    DWORD index = 0;
+    DWORD index;
+    DWORD enumeration_error = ERROR_SUCCESS;
     unsigned int matches = 0;
 
     if (devices == INVALID_HANDLE_VALUE) {
@@ -68,12 +66,18 @@ int main(void)
     printf("Apple USB device inventory (Windows Plug and Play)\n");
     printf("Read-only inventory; no device communication or changes are performed.\n\n");
 
-    device.cbSize = sizeof(device);
-    while (SetupDiEnumDeviceInfo(devices, index++, &device)) {
+    for (index = 0; ; ++index) {
         char description[1024] = {0};
         char hardware_ids[4096] = {0};
         DWORD type = 0;
         DWORD required = 0;
+
+        device.cbSize = sizeof(device);
+        if (!SetupDiEnumDeviceInfo(devices, index, &device)) {
+            /* Capture this immediately; later API calls may overwrite LastError. */
+            enumeration_error = GetLastError();
+            break;
+        }
 
         SetupDiGetDeviceRegistryPropertyA(
             devices, &device, SPDRP_FRIENDLYNAME, &type,
@@ -101,14 +105,13 @@ int main(void)
         printf("\n");
     }
 
-    if (GetLastError() != ERROR_NO_MORE_ITEMS) {
+    SetupDiDestroyDeviceInfoList(devices);
+
+    if (enumeration_error != ERROR_NO_MORE_ITEMS) {
         fprintf(stderr, "Enumeration ended with Windows error %lu.\n",
-                (unsigned long)GetLastError());
-        SetupDiDestroyDeviceInfoList(devices);
+                (unsigned long)enumeration_error);
         return 1;
     }
-
-    SetupDiDestroyDeviceInfoList(devices);
 
     if (matches == 0) {
         printf("No present Apple USB devices were identified by their PnP metadata.\n");
