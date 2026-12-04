@@ -28,12 +28,10 @@ jobs:
           msystem: UCRT64
           update: true
           install: >-
+            make
             mingw-w64-ucrt-x86_64-gcc
 
       - name: Build read-only device inventory
         run: |
           gcc --version
-          gcc -std=c11 -Wall -Wextra -Wpedantic -O2 \
-            windows/ucrt64-diagnostics/device_inventory.c \
-            -o windows/ucrt64-diagnostics/device_inventory.exe \
-            -lsetupapi
+          make -C windows/ucrt64-diagnostics
