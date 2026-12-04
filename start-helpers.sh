@@ -51,10 +51,8 @@ detect_os() {
             fi
             ;;
         MINGW*|MSYS*|CYGWIN*)
-            msg_err "Native Windows is not supported."
-            msg_info "Please use Windows Subsystem for Linux (WSL) instead."
-            msg_info "Install WSL: wsl --install"
-            exit 1
+                DETECTED_OS="linux"
+                msg_ok "Detected OS: Windows - MSYS2 (Experimental)"
             ;;
         *)
             if [ -n "${MSYSTEM:-}" ]; then
@@ -163,9 +161,9 @@ install_deps_linux_dnf() {
 }
 
 install_deps_linux_pacman() {
-    local pacman_pkgs="libimobiledevice libirecovery libusb libplist openssl libssh2 curl pkgconf base-devel"
+    local pacman_pkgs="base-devel mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-libimobiledevice mingw-w64-ucrt-x86_64-libirecovery mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-libplist mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libssh2 mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-pkgconf"
     msg_info "Installing dependencies via pacman..."
-    sudo pacman -S --needed --noconfirm $pacman_pkgs
+    pacman -S --needed --noconfirm $pacman_pkgs
     msg_ok "pacman dependencies installed."
 }
 
