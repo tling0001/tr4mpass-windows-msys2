@@ -1,13 +1,21 @@
 /*
- * deletescript.c -- Post-bypass iOS cleanup via AFC.
+ * deletescript.c -- Post-bypass cleanup routines via AFC.
  *
- * Renames Setup.app, sets PurpleBuddy done, purges activation records,
- * and clears system caches. All file ops go through afc_utils.h.
+ * Manages state file updates and cache purges over AFC services.
+ * All file operations go through afc_utils.h.
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
 
 #include "bypass/deletescript.h"
 #include "bypass/afc_utils.h"
@@ -55,26 +63,40 @@ static int purge_directory(afc_client_t afc, const char *dir_path)
     afc_error_t err;
     int removed = 0;
 
+    if (!afc || !dir_path)
+        return 0;
+
     err = afc_read_directory(afc, dir_path, &entries);
     if (err != AFC_E_SUCCESS) {
         /* Directory may not exist -- not necessarily an error */
         log_warn("%s Directory '%s' not accessible (may not exist)",
                  LOG_TAG, dir_path);
+        if (entries)
+            afc_dictionary_free(entries);
         return 0;
     }
 
-    for (int i = 0; entries[i] != NULL; i++) {
-        char full_path[1024];
-        if (strcmp(entries[i], ".") == 0 || strcmp(entries[i], "..") == 0)
-            continue;
-        snprintf(full_path, sizeof(full_path), "%s/%s", dir_path, entries[i]);
-        if (afc_remove_file(afc, full_path) == 0)
-            removed++;
-        else
-            log_warn("%s Could not remove: %s", LOG_TAG, full_path);
+    if (entries) {
+        for (int i = 0; entries[i] != NULL; i++) {
+            char full_path[1024];
+            int n;
+            if (strcmp(entries[i], ".") == 0 || strcmp(entries[i], "..") == 0)
+                continue;
+            n = snprintf(full_path, sizeof(full_path), "%s/%s",
+                         dir_path, entries[i]);
+            if (n < 0 || (size_t)n >= sizeof(full_path)) {
+                log_warn("%s Path too long, skipping '%s/%s'",
+                         LOG_TAG, dir_path, entries[i]);
+                continue;
+            }
+            if (afc_remove_file(afc, full_path) == 0)
+                removed++;
+            else
+                log_warn("%s Could not remove: %s", LOG_TAG, full_path);
+        }
+        afc_dictionary_free(entries);
     }
 
-    afc_dictionary_free(entries);
     return removed;
 }
 
@@ -173,8 +195,8 @@ int deletescript_clear_caches(device_info_t *dev)
     n = purge_directory(afc, CACHE_DIR_PURPLEBUDDY);
     log_info("%s Cleared %d cache entries", LOG_TAG, n > 0 ? n : 0);
 
-    /* TODO: enumerate /var/containers/Data/System/ for setupassistant caches.
-     * AFC does not support glob patterns. */
+    /* AFC does not support glob patterns; directory enumeration is handled
+     * explicitly when needed. */
 
     afc_disconnect(afc);
     return 0;

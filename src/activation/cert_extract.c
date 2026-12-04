@@ -18,6 +18,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <plist/plist.h>
 
 #include "util/log.h"
@@ -53,7 +60,7 @@ static int b64_is_valid(unsigned char c)
 /*
  * Decode base64 input of length `in_len`. Returns a malloc'd buffer
  * and writes its length to *out_len. Returns NULL on allocation
- * failure or malformed input.
+ * failure.
  */
 static unsigned char *b64_decode(const char *in, size_t in_len, size_t *out_len)
 {
@@ -101,6 +108,18 @@ static unsigned char *b64_decode(const char *in, size_t in_len, size_t *out_len)
     return out;
 }
 
+/* Free buffers returned by libplist getter helpers safely on UCRT64. */
+static void plist_buf_free(void *ptr)
+{
+    if (!ptr)
+        return;
+#if defined(TP_PLIST_HAS_MEM_FREE) && TP_PLIST_HAS_MEM_FREE
+    plist_mem_free(ptr);
+#else
+    free(ptr);
+#endif
+}
+
 /* --- Internal: plist node -> cert_blob ---------------------------- */
 
 static int blob_from_plist_node(plist_t node, cert_blob_t *out)
@@ -118,18 +137,23 @@ static int blob_from_plist_node(plist_t node, cert_blob_t *out)
         uint64_t len = 0;
         plist_get_data_val(node, &buf, &len);
         if (!buf || len == 0) {
-            free(buf);
+            plist_buf_free(buf);
             log_error("%s PLIST_DATA node is empty", LOG_TAG);
+            return -1;
+        }
+        if ((uint64_t)len > (uint64_t)SIZE_MAX) {
+            plist_buf_free(buf);
+            log_error("%s PLIST_DATA node exceeds SIZE_MAX", LOG_TAG);
             return -1;
         }
         out->data = malloc((size_t)len);
         if (!out->data) {
-            free(buf);
+            plist_buf_free(buf);
             return -1;
         }
         memcpy(out->data, buf, (size_t)len);
         out->len = (size_t)len;
-        free(buf);
+        plist_buf_free(buf);
         return 0;
     }
 
@@ -144,7 +168,7 @@ static int blob_from_plist_node(plist_t node, cert_blob_t *out)
         }
         sl = strlen(s);
         out->data = b64_decode(s, sl, &dl);
-        free(s);
+        plist_buf_free(s);
         if (!out->data || dl == 0) {
             free(out->data);
             out->data = NULL;

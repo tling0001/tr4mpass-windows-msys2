@@ -11,6 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <openssl/bio.h>
 #include <openssl/err.h>
 #include <openssl/evp.h>
@@ -43,13 +50,33 @@ static void log_ssl_error(const char *where)
 
 /* --- Internal: PEM key loaders ----------------------------------- */
 
+/* Open a file in binary/text mode cleanly on UCRT64 and POSIX. */
+static FILE *open_pem_file(const char *pem_path, const char *mode)
+{
+    FILE *fp = NULL;
+    if (!pem_path || !mode)
+        return NULL;
+#ifdef _WIN32
+    /* Use "rb"/"wb" on Windows so PEM headers/footers aren't mangled by
+     * line-ending translation when BIO/PEM reads or writes them. */
+    const char *wmode = (strcmp(mode, "r") == 0) ? "rb" :
+                        (strcmp(mode, "w") == 0) ? "wb" : mode;
+    if (fopen_s(&fp, pem_path, wmode) != 0)
+        return NULL;
+    return fp;
+#else
+    fp = fopen(pem_path, mode);
+    return fp;
+#endif
+}
+
 static EVP_PKEY *load_private_key(const char *pem_path)
 {
     FILE     *fp;
     EVP_PKEY *pkey;
 
     if (!pem_path) return NULL;
-    fp = fopen(pem_path, "r");
+    fp = open_pem_file(pem_path, "r");
     if (!fp) {
         log_error("%s Cannot open private key %s", LOG_TAG, pem_path);
         return NULL;
@@ -69,7 +96,7 @@ static EVP_PKEY *load_public_key(const char *pem_path)
     EVP_PKEY *pkey;
 
     if (!pem_path) return NULL;
-    fp = fopen(pem_path, "r");
+    fp = open_pem_file(pem_path, "r");
     if (!fp) {
         log_error("%s Cannot open public key %s", LOG_TAG, pem_path);
         return NULL;
@@ -100,7 +127,7 @@ int signer_generate_test_keypair(const char *priv_pem_path,
         return -1;
     }
 
-    fp = fopen(priv_pem_path, "w");
+    fp = open_pem_file(priv_pem_path, "w");
     if (!fp) {
         log_error("%s Cannot open %s for writing", LOG_TAG, priv_pem_path);
         goto out;
@@ -113,7 +140,7 @@ int signer_generate_test_keypair(const char *priv_pem_path,
     fclose(fp);
     fp = NULL;
 
-    fp = fopen(pub_pem_path, "w");
+    fp = open_pem_file(pub_pem_path, "w");
     if (!fp) {
         log_error("%s Cannot open %s for writing", LOG_TAG, pub_pem_path);
         goto out;
@@ -139,9 +166,9 @@ int signer_ecdsa_sign(const char *pem_path,
                       const unsigned char *data, size_t len,
                       unsigned char **sig, size_t *sig_len)
 {
-    EVP_PKEY     *pkey = NULL;
-    EVP_MD_CTX   *ctx  = NULL;
-    unsigned char *out = NULL;
+    EVP_PKEY      *pkey = NULL;
+    EVP_MD_CTX    *ctx  = NULL;
+    unsigned char *out  = NULL;
     size_t         out_len = 0;
     int            rc = -1;
 

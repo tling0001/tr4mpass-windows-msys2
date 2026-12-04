@@ -5,7 +5,16 @@
  * returns the first module whose probe() returns 1.
  */
 
+#include <stddef.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "bypass/bypass.h"
 #include "util/log.h"
 
@@ -27,7 +36,8 @@ int bypass_register(const bypass_module_t *mod)
     memcpy(&g_modules[g_module_count], mod, sizeof(bypass_module_t));
     g_module_count++;
 
-    log_info("[bypass] Registered module: %s", mod->name);
+    log_info("[bypass] Registered module: %s",
+             mod->name ? mod->name : "(unnamed)");
     return 0;
 }
 
@@ -36,13 +46,14 @@ const bypass_module_t *bypass_select(device_info_t *dev)
     if (!dev) return NULL;
 
     for (int i = 0; i < g_module_count; i++) {
+        const char *mname = g_modules[i].name ? g_modules[i].name : "(unnamed)";
         int result = g_modules[i].probe(dev);
         if (result == 1) {
-            log_info("[bypass] Selected module: %s", g_modules[i].name);
+            log_info("[bypass] Selected module: %s", mname);
             return &g_modules[i];
         }
         if (result < 0) {
-            log_warn("[bypass] probe() failed for '%s'", g_modules[i].name);
+            log_warn("[bypass] probe() failed for '%s'", mname);
         }
     }
 
@@ -59,8 +70,13 @@ int bypass_execute(const bypass_module_t *mod, device_info_t *dev)
         log_error("[bypass] No device");
         return -1;
     }
+    if (!mod->execute) {
+        log_error("[bypass] Module has no execute callback");
+        return -1;
+    }
 
-    log_info("[bypass] Executing module: %s", mod->name);
+    log_info("[bypass] Executing module: %s",
+             mod->name ? mod->name : "(unnamed)");
     return mod->execute(dev);
 }
 
@@ -68,8 +84,9 @@ void bypass_list(void)
 {
     log_info("[bypass] %d registered module(s):", g_module_count);
     for (int i = 0; i < g_module_count; i++) {
-        log_info("  [%d] %s -- %s", i, g_modules[i].name,
-                 g_modules[i].description);
+        log_info("  [%d] %s -- %s", i,
+                 g_modules[i].name ? g_modules[i].name : "(unnamed)",
+                 g_modules[i].description ? g_modules[i].description : "");
     }
 }
 

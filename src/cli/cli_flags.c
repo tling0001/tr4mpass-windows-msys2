@@ -21,11 +21,16 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 
 static int set_env_var(const char *name, const char *value)
 {
     if (!name || !value)
+        return -1;
+    if (_putenv_s(name, value) != 0)
         return -1;
     if (!SetEnvironmentVariableA(name, value))
         return -1;
@@ -48,7 +53,7 @@ typedef struct {
     const char *long_name;   /* without leading "--" */
     const char *env_name;    /* TR4MPASS_* */
     const char *metavar;     /* for --help: <path>, <host>, ... */
-    const char *description; /* human-readable, <= 58 chars */
+    const char *description; /* human-readable, up to 58 chars */
 } flag_map_t;
 
 static const flag_map_t g_flag_map[] = {

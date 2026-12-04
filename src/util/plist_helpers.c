@@ -1,5 +1,9 @@
+/* plist_helpers.c -- Convenience wrappers around libplist dictionary and XML APIs */
+
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
 #include "util/plist_helpers.h"
 
 char *plist_dict_get_string(plist_t dict, const char *key)
@@ -15,7 +19,7 @@ char *plist_dict_get_string(plist_t dict, const char *key)
         return NULL;
 
     plist_get_string_val(node, &val);
-    return val; /* libplist malloc's this; caller frees */
+    return val; /* Allocated by libplist; caller frees */
 }
 
 int plist_dict_get_bool_val(plist_t dict, const char *key, int *out)
@@ -23,7 +27,12 @@ int plist_dict_get_bool_val(plist_t dict, const char *key, int *out)
     plist_t node;
     uint8_t b = 0;
 
-    if (!dict || !key || !out)
+    if (!out)
+        return -1;
+
+    *out = 0;
+
+    if (!dict || !key)
         return -1;
 
     node = plist_dict_get_item(dict, key);
@@ -39,7 +48,12 @@ int plist_dict_get_uint_val(plist_t dict, const char *key, uint64_t *out)
 {
     plist_t node;
 
-    if (!dict || !key || !out)
+    if (!out)
+        return -1;
+
+    *out = 0;
+
+    if (!dict || !key)
         return -1;
 
     node = plist_dict_get_item(dict, key);
@@ -54,6 +68,9 @@ char *plist_to_xml_string(plist_t plist, uint32_t *len)
 {
     char *xml = NULL;
     uint32_t xml_len = 0;
+
+    if (len)
+        *len = 0;
 
     if (!plist)
         return NULL;
@@ -71,7 +88,7 @@ plist_t plist_from_xml_string(const char *xml, uint32_t len)
 {
     plist_t result = NULL;
 
-    if (!xml || len == 0)
+    if (!xml || len == 0U)
         return NULL;
 
     plist_from_xml(xml, len, &result);

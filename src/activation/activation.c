@@ -6,9 +6,20 @@
  * session-mode activation (iOS 11.2+), and deactivation.
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include <libimobiledevice/mobileactivation.h>
+#include <plist/plist.h>
 
 #include "activation/activation.h"
 #include "util/log.h"
@@ -23,7 +34,7 @@ static int ma_client_start(device_info_t *dev, mobileactivation_client_t *ma)
     mobileactivation_error_t err;
 
     err = mobileactivation_client_start_service(dev->handle, ma,
-                                                 "tr4mpass");
+                                                "tr4mpass");
     if (err != MOBILEACTIVATION_E_SUCCESS) {
         log_error("%s Could not start mobileactivation service "
                   "(error %d)", LOG_TAG, (int)err);
@@ -32,17 +43,53 @@ static int ma_client_start(device_info_t *dev, mobileactivation_client_t *ma)
     return 0;
 }
 
+/* Free XML buffers allocated by libplist safely on UCRT64. */
+static void plist_xml_free(char *xml)
+{
+    if (!xml)
+        return;
+#if defined(TP_PLIST_HAS_MEM_FREE) && TP_PLIST_HAS_MEM_FREE
+    plist_mem_free(xml);
+#elif defined(_WIN32)
+    /* Avoid cross-CRT free() mismatch on MinGW/UCRT if plist_to_xml uses
+     * libplist's own allocator when plist_mem_free is unavailable. */
+    free(xml);
+#else
+    free(xml);
+#endif
+}
+
 /* Convert a plist node to an XML string. Caller must free *xml. */
 static int plist_node_to_xml(plist_t node, char **xml, uint32_t *xml_len)
 {
     if (!node || !xml || !xml_len) return -1;
 
+    *xml = NULL;
+    *xml_len = 0;
+
     plist_to_xml(node, xml, xml_len);
     if (!*xml || *xml_len == 0) {
         log_error("%s plist_to_xml failed", LOG_TAG);
+        if (*xml) {
+            plist_xml_free(*xml);
+            *xml = NULL;
+        }
         return -1;
     }
     return 0;
+}
+
+/* Parse an XML buffer into a plist node across libplist versions. */
+static plist_t plist_parse_xml_buf(const char *xml, uint32_t xml_len)
+{
+    plist_t node = NULL;
+#if defined(TP_PLIST_HAS_FMT_ARG) && TP_PLIST_HAS_FMT_ARG
+    plist_format_t fmt = PLIST_FORMAT_NONE;
+    plist_from_memory(xml, xml_len, &node, &fmt);
+#else
+    plist_from_xml(xml, xml_len, &node);
+#endif
+    return node;
 }
 
 /* --- Query functions --- */
@@ -85,10 +132,10 @@ int activation_get_state(device_info_t *dev, char *buf, size_t buf_len)
         uint32_t xml_len = 0;
         plist_to_xml(state, &xml, &xml_len);
         if (xml) {
-            snprintf(buf, buf_len, "(plist) %.*s",
-                     (int)(buf_len - 10 < xml_len ? buf_len - 10 : xml_len),
-                     xml);
-            plist_mem_free(xml);
+            size_t max_chars = (buf_len > 10) ? (buf_len - 10) : 0;
+            int n = (int)((size_t)xml_len < max_chars ? (size_t)xml_len : max_chars);
+            snprintf(buf, buf_len, "(plist) %.*s", n, xml);
+            plist_xml_free(xml);
         }
     }
 
@@ -129,7 +176,7 @@ int activation_get_session_info(device_info_t *dev,
         return -1;
     }
 
-    log_info("%s Session info blob: %u bytes", LOG_TAG, *blob_len);
+    log_info("%s Session info blob: %u bytes", LOG_TAG, (unsigned)*blob_len);
 
     plist_free(blob);
     mobileactivation_client_free(ma);
@@ -168,7 +215,7 @@ int activation_get_info(device_info_t *dev,
         return -1;
     }
 
-    log_info("%s Activation info: %u bytes", LOG_TAG, *info_len);
+    log_info("%s Activation info: %u bytes", LOG_TAG, (unsigned)*info_len);
 
     plist_free(info);
     mobileactivation_client_free(ma);
@@ -192,7 +239,7 @@ int activation_submit_record(device_info_t *dev,
     if (ma_client_start(dev, &ma) < 0)
         return -1;
 
-    plist_from_xml(record_xml, record_len, &record);
+    record = plist_parse_xml_buf(record_xml, record_len);
     if (!record) {
         log_error("%s Failed to parse activation record XML", LOG_TAG);
         mobileactivation_client_free(ma);
@@ -227,7 +274,7 @@ int activation_submit_record_with_session(device_info_t *dev,
     if (ma_client_start(dev, &ma) < 0)
         return -1;
 
-    plist_from_xml(record_xml, record_len, &record);
+    record = plist_parse_xml_buf(record_xml, record_len);
     if (!record) {
         log_error("%s Failed to parse activation record XML", LOG_TAG);
         mobileactivation_client_free(ma);

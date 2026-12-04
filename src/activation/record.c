@@ -8,9 +8,19 @@
  * are unavailable without an SEP compromise.
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include <plist/plist.h>
 
 #include "activation/cert_extract.h"
 #include "activation/record.h"
@@ -21,6 +31,35 @@
 #define LOG_TAG "[record]"
 
 typedef int (*cert_extract_fn_t)(lockdownd_client_t, cert_blob_t *);
+
+/* Free XML buffers returned by libplist safely on UCRT64. */
+static void record_xml_free(char *xml)
+{
+    if (!xml)
+        return;
+#if defined(TP_PLIST_HAS_MEM_FREE) && TP_PLIST_HAS_MEM_FREE
+    plist_mem_free(xml);
+#else
+    free(xml);
+#endif
+}
+
+/* Read TR4MPASS_SIGNING_KEY across POSIX and Windows process env. */
+static const char *get_signing_key_path(void)
+{
+#ifdef _WIN32
+    static char key_buf[MAX_PATH * 2];
+    DWORD n = GetEnvironmentVariableA("TR4MPASS_SIGNING_KEY",
+                                      key_buf, (DWORD)sizeof(key_buf));
+    if (n > 0 && n < (DWORD)sizeof(key_buf))
+        return key_buf;
+    if (n >= (DWORD)sizeof(key_buf)) {
+        log_error("%s TR4MPASS_SIGNING_KEY path too long", LOG_TAG);
+        return NULL;
+    }
+#endif
+    return getenv("TR4MPASS_SIGNING_KEY");
+}
 
 /*
  * set_cert_field -- pull one cert from lockdownd into `record[key]`,
@@ -51,7 +90,7 @@ static void set_cert_field(plist_t record, lockdownd_client_t client,
  */
 static void set_account_token_signature(plist_t record, plist_t token)
 {
-    const char    *key_path = getenv("TR4MPASS_SIGNING_KEY");
+    const char    *key_path = get_signing_key_path();
     unsigned char *sig      = NULL;
     size_t         sig_len  = 0;
     char          *xml      = NULL;
@@ -67,7 +106,7 @@ static void set_account_token_signature(plist_t record, plist_t token)
         log_warn("%s AccountToken serialize failed", LOG_TAG);
         goto empty;
     }
-    if (signer_ecdsa_sign(key_path, (const unsigned char *)xml, xml_len,
+    if (signer_ecdsa_sign(key_path, (const unsigned char *)xml, (size_t)xml_len,
                           &sig, &sig_len) != 0 || !sig || sig_len == 0) {
         log_warn("%s signer_ecdsa_sign failed", LOG_TAG);
         free(sig);
@@ -76,11 +115,11 @@ static void set_account_token_signature(plist_t record, plist_t token)
     plist_dict_set_item(record, "AccountTokenSignature",
         plist_new_data((const char *)sig, (uint64_t)sig_len));
     free(sig);
-    if (xml) plist_mem_free(xml);
+    record_xml_free(xml);
     return;
 
 empty:
-    if (xml) plist_mem_free(xml);
+    record_xml_free(xml);
     plist_dict_set_item(record, "AccountTokenSignature",
                         plist_new_data("", 0));
 }
@@ -248,9 +287,11 @@ char *record_to_xml(plist_t record, uint32_t *len)
         log_error("%s Invalid arguments to record_to_xml", LOG_TAG);
         return NULL;
     }
+    *len = 0;
     plist_to_xml(record, &xml, len);
     if (!xml || *len == 0) {
         log_error("%s plist_to_xml failed", LOG_TAG);
+        record_xml_free(xml);
         return NULL;
     }
     return xml;

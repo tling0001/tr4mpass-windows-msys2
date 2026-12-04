@@ -6,8 +6,18 @@
  * activation to record/activation, and cleanup to deletescript.
  */
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
+#include <plist/plist.h>
 
 #include "bypass/path_a.h"
 #include "bypass/deletescript.h"
@@ -17,6 +27,19 @@
 #include "util/log.h"
 
 #include "bypass/path_a_internal.h"
+
+/* Free XML buffers allocated by libplist safely on UCRT64. */
+static void
+path_a_xml_free(char *xml)
+{
+    if (!xml)
+        return;
+#if defined(TP_PLIST_HAS_MEM_FREE) && TP_PLIST_HAS_MEM_FREE
+    plist_mem_free(xml);
+#else
+    free(xml);
+#endif
+}
 
 /* ------------------------------------------------------------------ */
 /* Module probe/execute                                                */
@@ -71,11 +94,12 @@ path_a_activate(device_info_t *dev)
     xml = record_to_xml(record, &xml_len);
     if (!xml || xml_len == 0) {
         log_error("path_a: failed to serialize activation record to XML");
+        path_a_xml_free(xml);
         record_free(record);
         return -1;
     }
 
-    log_info("path_a: submitting activation record (%u bytes)", xml_len);
+    log_info("path_a: submitting activation record (%u bytes)", (unsigned)xml_len);
     ret = activation_submit_record(dev, xml, xml_len);
     if (ret != 0) {
         log_error("path_a: activation record submission failed");
@@ -83,7 +107,7 @@ path_a_activate(device_info_t *dev)
         log_info("path_a: activation record submitted successfully");
     }
 
-    plist_mem_free(xml);
+    path_a_xml_free(xml);
     record_free(record);
     return ret;
 }
@@ -112,7 +136,7 @@ path_a_execute(device_info_t *dev)
     }
 
     log_info("path_a: === Starting A5-A11 bypass for %s ===",
-             dev->product_type);
+             dev->product_type ? dev->product_type : "(unknown)");
 
     /* Step 1: checkm8 DFU exploit */
     log_info("path_a: [1/8] Delivering checkm8 exploit");

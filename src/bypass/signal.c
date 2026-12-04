@@ -46,24 +46,36 @@ int signal_can_preserve(const device_info_t *dev)
 
 int signal_get_carrier_id(const device_info_t *dev, char *buf, size_t len)
 {
+    const char *src = NULL;
+    int         written;
+
     if (!dev || !buf || len == 0) {
         log_error("[signal] Invalid arguments to signal_get_carrier_id");
+        if (buf && len > 0)
+            buf[0] = '\0';
         return -1;
     }
 
+    buf[0] = '\0';
+
     /* Prefer MEID: more reliable for CDMA activation records per research. */
     if (field_present(dev->meid)) {
-        snprintf(buf, len, "%s", dev->meid);
-        return 0;
+        src = dev->meid;
+    } else if (field_present(dev->imei)) {
+        src = dev->imei;
+    } else {
+        log_warn("[signal] No carrier ID available (WiFi-only device)");
+        return -1;
     }
 
-    if (field_present(dev->imei)) {
-        snprintf(buf, len, "%s", dev->imei);
-        return 0;
+    written = snprintf(buf, len, "%s", src);
+    if (written < 0 || (size_t)written >= len) {
+        log_error("[signal] Carrier ID exceeds output buffer (%zu bytes)", len);
+        buf[0] = '\0';
+        return -1;
     }
 
-    log_warn("[signal] No carrier ID available (WiFi-only device)");
-    return -1;
+    return 0;
 }
 
 void signal_print_info(const device_info_t *dev)
@@ -78,7 +90,7 @@ void signal_print_info(const device_info_t *dev)
         return;
     }
 
-    type    = signal_detect_type(dev);
+    type     = signal_detect_type(dev);
     preserve = signal_can_preserve(dev);
 
     switch (type) {

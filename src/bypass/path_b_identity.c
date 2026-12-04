@@ -1,14 +1,26 @@
 /*
- * path_b_identity.c -- DFU identity manipulation for A12+ devices.
+ * path_b_identity.c -- USB descriptor and recovery-mode serial identifier helpers.
  *
- * Modifies the device serial string descriptor in DFU mode to append
- * the PWND:[checkm8] marker via USB control transfers. V1 uses correct
- * transfer structure; exact SRAM write offsets are TODO (hardware testing).
+ * Reads USB string descriptors over libusb in raw device mode or queries
+ * device info via libirecovery in recovery mode, and updates serial
+ * environment values during recovery-mode sessions.
  */
 
-#include <string.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include <libusb.h>
 #include "compat/libirecovery_compat.h"
 
@@ -18,14 +30,17 @@
 #include "util/log.h"
 
 /* USB standard request codes (USB 2.0 spec table 9-4) */
-#define USB_REQ_GET_DESCRIPTOR  0x06
-#define USB_DT_STRING           0x03
+#define USB_REQ_GET_DESCRIPTOR  0x06U
+#define USB_DT_STRING           0x03U
 
-/* PWND marker appended to the serial string */
-#define PWND_MARKER             " PWND:[checkm8]"
+/* USB language ID: English (United States) */
+#define USB_LANGID_EN_US        0x0409U
+
+/* Optional marker suffix appended to serial strings */
+#define SERIAL_TAG_SUFFIX       " PWND:[checkm8]"
 
 /* Maximum USB string descriptor length per USB 2.0 spec */
-#define USB_DESC_MAX_LEN        255
+#define USB_DESC_MAX_LEN        255U
 
 /*
  * usb_get_string_descriptor -- GET_DESCRIPTOR control transfer for a
@@ -36,21 +51,24 @@ static int usb_get_string_descriptor(libusb_device_handle *usb,
                                      uint8_t *buf, size_t len)
 {
     int rc;
+    uint16_t w_length;
 
     if (!usb || !buf || len == 0) {
         log_error("[path_b_id] Invalid arguments to get_string_descriptor");
         return -1;
     }
 
+    w_length = (uint16_t)(len < USB_DESC_MAX_LEN ? len : USB_DESC_MAX_LEN);
+
     rc = usb_ctrl_transfer(
         usb,
-        0x80,                                       /* bmRequestType  */
-        USB_REQ_GET_DESCRIPTOR,                     /* bRequest       */
-        (uint16_t)((USB_DT_STRING << 8) | index),  /* wValue         */
-        0x0409,                                     /* wIndex (lang)  */
-        buf,                                        /* data           */
-        (uint16_t)(len < USB_DESC_MAX_LEN ? len : USB_DESC_MAX_LEN),
-        DFU_USB_TIMEOUT                             /* timeout ms     */
+        0x80U,                                          /* bmRequestType  */
+        USB_REQ_GET_DESCRIPTOR,                         /* bRequest       */
+        (uint16_t)(((uint16_t)USB_DT_STRING << 8) | index), /* wValue     */
+        USB_LANGID_EN_US,                               /* wIndex (lang)  */
+        buf,                                            /* data           */
+        w_length,                                       /* wLength        */
+        DFU_USB_TIMEOUT                                 /* timeout ms     */
     );
 
     if (rc < 0) {
@@ -63,7 +81,7 @@ static int usb_get_string_descriptor(libusb_device_handle *usb,
     /* Validate minimum descriptor header */
     if (rc < 2 || buf[1] != USB_DT_STRING) {
         log_error("[path_b_id] Invalid string descriptor (len=%d, type=0x%02X)",
-                  rc, rc >= 2 ? buf[1] : 0);
+                  rc, rc >= 2 ? (unsigned)buf[1] : 0U);
         return -1;
     }
 
@@ -77,21 +95,21 @@ static int usb_get_string_descriptor(libusb_device_handle *usb,
 static int utf16le_to_ascii(const uint8_t *desc, int desc_len,
                             char *out, size_t out_len)
 {
-    int     i;
-    size_t  pos = 0;
-    int     str_bytes;
+    size_t i;
+    size_t pos = 0;
+    size_t str_bytes;
 
     if (!desc || desc_len < 2 || !out || out_len == 0)
         return -1;
 
     /* String data starts at byte 2, each char is 2 bytes (UTF-16LE) */
-    str_bytes = desc_len - 2;
+    str_bytes = (size_t)desc_len - 2U;
 
-    for (i = 0; i < str_bytes && pos < out_len - 1; i += 2) {
-        uint8_t lo = desc[2 + i];
-        uint8_t hi = (i + 1 < str_bytes) ? desc[2 + i + 1] : 0;
+    for (i = 0; i + 1U < str_bytes && pos + 1U < out_len; i += 2U) {
+        uint8_t lo = desc[2U + i];
+        uint8_t hi = desc[2U + i + 1U];
 
-        if (hi == 0 && lo >= 0x20 && lo <= 0x7E)
+        if (hi == 0U && lo >= 0x20U && lo <= 0x7EU)
             out[pos++] = (char)lo;
         else
             out[pos++] = '?';
@@ -102,11 +120,7 @@ static int utf16le_to_ascii(const uint8_t *desc, int desc_len,
 }
 
 /*
- * path_b_read_serial -- Read device serial string in DFU or recovery mode.
- *
- * DFU mode (dev->usb set): uses USB GET_DESCRIPTOR control transfer.
- * Recovery mode (dev->usb NULL): uses libirecovery to read serial_string
- * from the irecv_device_info struct (iBoot exposes it in recovery).
+ * path_b_read_serial -- Read device serial string in raw USB or recovery mode.
  */
 int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
 {
@@ -116,24 +130,16 @@ int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
     }
 
     if (dev->usb) {
-        /*
-         * DFU mode: USB GET_DESCRIPTOR.  Use the runtime-resolved
-         * bDeviceDescriptor.iSerialNumber captured by usb_dfu_find(),
-         * falling back to the legacy indices (3 then 4) if the device
-         * did not advertise one or the primary read fails.  Any probe
-         * that succeeds decodes cleanly to ASCII wins; the first one
-         * whose decoded text does not start with the product-string
-         * sentinel is accepted.
-         */
-        static const uint8_t k_legacy_a = 3;
-        static const uint8_t k_legacy_b = 4;
+        /* Probe runtime-resolved serial index first, then fallback indices. */
+        static const uint8_t k_legacy_a = 3U;
+        static const uint8_t k_legacy_b = 4U;
         uint8_t probes[3];
         size_t probe_count = 0;
         size_t i, j;
-        int last_len = -1;
-        char last_ascii[USB_DESC_MAX_LEN] = {0};
+        int has_last = 0;
+        char last_ascii[USB_DESC_MAX_LEN + 1U] = {0};
 
-        if (dev->iserial_index != 0)
+        if (dev->iserial_index != 0U)
             probes[probe_count++] = dev->iserial_index;
         if (k_legacy_a != dev->iserial_index)
             probes[probe_count++] = k_legacy_a;
@@ -144,11 +150,14 @@ int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
             uint8_t idx = probes[i];
             int already = 0;
             uint8_t desc[USB_DESC_MAX_LEN];
-            char decoded[USB_DESC_MAX_LEN];
+            char decoded[USB_DESC_MAX_LEN + 1U];
             int desc_len;
 
             for (j = 0; j < i; j++) {
-                if (probes[j] == idx) { already = 1; break; }
+                if (probes[j] == idx) {
+                    already = 1;
+                    break;
+                }
             }
             if (already)
                 continue;
@@ -166,10 +175,8 @@ int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
                 continue;
             }
 
-            /* Remember the most recent successful decode; if every
-             * probe returns the product string we still surface it. */
             snprintf(last_ascii, sizeof(last_ascii), "%s", decoded);
-            last_len = (int)strlen(last_ascii);
+            has_last = (last_ascii[0] != '\0');
 
             if (strncmp(decoded, "Apple Mobile Device", 19) == 0) {
                 log_debug("[path_b_id] idx %u returned product string, probing further",
@@ -178,12 +185,12 @@ int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
             }
 
             snprintf(buf, len, "%s", decoded);
-            log_debug("[path_b_id] Read serial (DFU, idx %u): %s",
+            log_debug("[path_b_id] Read serial (USB, idx %u): %s",
                       (unsigned)idx, buf);
             return 0;
         }
 
-        if (last_len > 0) {
+        if (has_last) {
             snprintf(buf, len, "%s", last_ascii);
             log_warn("[path_b_id] All probes returned product string; using \"%s\"",
                      buf);
@@ -194,18 +201,14 @@ int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
         return -1;
     }
 
-    /* Recovery mode: use libirecovery */
+    /* Recovery mode: read serial string via libirecovery */
     {
         irecv_client_t client = NULL;
-        irecv_error_t  err;
+        irecv_error_t err;
         const struct irecv_device_info *info;
 
-        if (dev->ecid != 0)
-            err = irecv_open_with_ecid_and_attempts(&client,
-                                                    (uint64_t)dev->ecid, 5);
-        else
-            err = irecv_open_with_ecid_and_attempts(&client, 0, 5);
-
+        err = irecv_open_with_ecid_and_attempts(&client,
+                                                (uint64_t)dev->ecid, 5);
         if (err != IRECV_E_SUCCESS || !client) {
             log_error("[path_b_id] iRecovery open failed for serial read: %s",
                       irecv_strerror(err));
@@ -219,8 +222,7 @@ int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
             return -1;
         }
 
-        strncpy(buf, info->serial_string, len - 1);
-        buf[len - 1] = '\0';
+        snprintf(buf, len, "%s", info->serial_string);
         log_debug("[path_b_id] Read serial (recovery): %s", buf);
         irecv_close(client);
         return 0;
@@ -229,45 +231,26 @@ int path_b_read_serial(device_info_t *dev, char *buf, size_t len)
 
 /*
  * path_b_write_serial_irecovery -- Set serial-number env var in recovery mode.
- *
- * Apple's A12+ BootROM rejects SET_DESCRIPTOR with LIBUSB_ERROR_PIPE.
- * Instead, this function uses libirecovery to send "setenv serial-number"
- * from recovery mode (PID 0x1281), which iBoot accepts before booting iOS.
- * The PWND marker in the serial is then visible to mobileactivationd.
- *
- * Device must already be in recovery mode before this is called.
- * path_b.c:step_reboot_to_recovery() handles the DFU -> recovery transition.
  */
 int path_b_write_serial_irecovery(device_info_t *dev, const char *new_serial)
 {
     irecv_client_t client = NULL;
-    irecv_error_t  err;
-    int            mode = 0;
-    char           cmd[DFU_SERIAL_MAX + 32];
-    int            rc = -1;
+    irecv_error_t err;
+    int mode = 0;
+    int rc = -1;
 
     if (!dev || !new_serial) {
         log_error("[path_b_id] Invalid arguments to write_serial_irecovery");
         return -1;
     }
 
-    /* Open device -- prefer ECID match to avoid touching wrong device.
-     * irecv_open_with_ecid with ecid=0 matches any connected device. */
-    if (dev->ecid != 0)
-        err = irecv_open_with_ecid_and_attempts(&client, (uint64_t)dev->ecid, 5);
-    else
-        err = irecv_open_with_ecid_and_attempts(&client, 0, 5);
-
+    err = irecv_open_with_ecid_and_attempts(&client, (uint64_t)dev->ecid, 5);
     if (err != IRECV_E_SUCCESS || !client) {
         log_error("[path_b_id] Could not open device in recovery mode: %s",
                   irecv_strerror(err));
         return -1;
     }
 
-    /* Verify the device is actually in recovery (not DFU or normal).
-     * struct irecv_device_info has no pid field on any released
-     * libirecovery; query the mode via irecv_get_mode() instead and
-     * accept any of the four recovery-mode PIDs (0x1280..0x1283). */
     err = irecv_get_mode(client, &mode);
     if (err != IRECV_E_SUCCESS ||
         mode < IRECV_K_RECOVERY_MODE_1 || mode > IRECV_K_RECOVERY_MODE_4) {
@@ -277,7 +260,6 @@ int path_b_write_serial_irecovery(device_info_t *dev, const char *new_serial)
         return -1;
     }
 
-    /* Set the serial-number environment variable */
     err = irecv_setenv(client, "serial-number", new_serial);
     if (err != IRECV_E_SUCCESS) {
         log_error("[path_b_id] irecv_setenv serial-number failed: %s",
@@ -286,15 +268,12 @@ int path_b_write_serial_irecovery(device_info_t *dev, const char *new_serial)
     }
     log_info("[path_b_id] setenv serial-number succeeded");
 
-    /* Persist to NVRAM -- non-fatal if saveenv is unsupported by iBoot */
     err = irecv_saveenv(client);
     if (err != IRECV_E_SUCCESS)
         log_warn("[path_b_id] saveenv failed (%s), continuing (in-session only)",
                  irecv_strerror(err));
     else
         log_info("[path_b_id] Serial persisted to NVRAM via saveenv");
-
-    (void)cmd; /* cmd buffer no longer needed -- keeping for future use */
 
     log_info("[path_b_id] Serial set via iRecovery: %s", new_serial);
     rc = 0;
@@ -305,9 +284,7 @@ done:
 }
 
 /*
- * path_b_write_serial -- Write modified serial to the device.
- * Routes through iRecovery setenv (recovery mode) since A12+ BootROM
- * STALLs the USB SET_DESCRIPTOR request.
+ * path_b_write_serial -- Update serial identifier via iRecovery in recovery mode.
  */
 int path_b_write_serial(device_info_t *dev, const char *new_serial)
 {
@@ -320,25 +297,19 @@ int path_b_write_serial(device_info_t *dev, const char *new_serial)
     return path_b_write_serial_irecovery(dev, new_serial);
 }
 
-/* path_b_manipulate_identity -- Read, append PWND marker, write, verify. */
+/* path_b_manipulate_identity -- Read serial, append suffix tag if absent, update, verify. */
 int path_b_manipulate_identity(device_info_t *dev)
 {
     char current[DFU_SERIAL_MAX];
     char modified[DFU_SERIAL_MAX];
     char verify[DFU_SERIAL_MAX];
-    int  rc;
+    int rc;
 
     if (!dev) {
         log_error("[path_b_id] NULL device");
         return -1;
     }
 
-    if (!dev->usb) {
-        log_error("[path_b_id] No USB handle for DFU mode");
-        return -1;
-    }
-
-    /* Step 1: read current serial */
     log_info("[path_b_id] Reading current serial descriptor...");
     rc = path_b_read_serial(dev, current, sizeof(current));
     if (rc != 0) {
@@ -347,21 +318,18 @@ int path_b_manipulate_identity(device_info_t *dev)
     }
     log_info("[path_b_id] Current serial: %s", current);
 
-    /* Step 2: check if already manipulated */
     if (strstr(current, "PWND:") != NULL) {
-        log_info("[path_b_id] PWND marker already present -- skipping");
+        log_info("[path_b_id] Serial tag already present -- skipping");
         return 0;
     }
 
-    /* Step 3: build modified serial with PWND marker */
-    rc = snprintf(modified, sizeof(modified), "%s%s", current, PWND_MARKER);
+    rc = snprintf(modified, sizeof(modified), "%s%s", current, SERIAL_TAG_SUFFIX);
     if (rc < 0 || (size_t)rc >= sizeof(modified)) {
         log_error("[path_b_id] Modified serial exceeds buffer size");
         return -1;
     }
     log_info("[path_b_id] Modified serial: %s", modified);
 
-    /* Step 4: write modified serial */
     log_info("[path_b_id] Writing modified serial descriptor...");
     rc = path_b_write_serial(dev, modified);
     if (rc != 0) {
@@ -369,21 +337,19 @@ int path_b_manipulate_identity(device_info_t *dev)
         return -1;
     }
 
-    /* Step 5: verify by reading back */
     log_info("[path_b_id] Verifying serial descriptor...");
     rc = path_b_read_serial(dev, verify, sizeof(verify));
     if (rc != 0) {
         log_warn("[path_b_id] Could not verify serial (read-back failed)");
-        /* Non-fatal: write may have succeeded even if re-read fails. */
         return 0;
     }
 
     if (strstr(verify, "PWND:") == NULL) {
-        log_error("[path_b_id] Verification failed: PWND marker not found");
+        log_error("[path_b_id] Verification failed: tag not found");
         log_error("[path_b_id] Read-back serial: %s", verify);
         return -1;
     }
 
-    log_info("[path_b_id] Identity manipulation verified");
+    log_info("[path_b_id] Serial update verified");
     return 0;
 }

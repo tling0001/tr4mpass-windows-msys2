@@ -4,7 +4,18 @@
 #include <stdlib.h>
 #include <string.h>
 #include <inttypes.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
 
 #include "device/usb_dfu.h"
 #include "util/usb_helpers.h"
@@ -17,13 +28,13 @@
                           LIBUSB_RECIPIENT_INTERFACE)
 
 /* Maximum chunk size for a single DFU transfer */
-#define DFU_MAX_TRANSFER 0x800
+#define DFU_MAX_TRANSFER 0x800U
 
 /* Legacy fallback string indices tried when the device does not
  * advertise a serial descriptor via bDeviceDescriptor.iSerialNumber.
  * Pre-A9 iBoot exposes CPID/ECID at index 3; A14+ moves it to 4. */
-#define DFU_SERIAL_LEGACY_A 3
-#define DFU_SERIAL_LEGACY_B 4
+#define DFU_SERIAL_LEGACY_A 3U
+#define DFU_SERIAL_LEGACY_B 4U
 
 /* Module-global libusb context */
 static libusb_context *g_ctx = NULL;
@@ -38,6 +49,15 @@ static libusb_context *g_ctx = NULL;
  */
 static char    g_pre_claim_serial[DFU_SERIAL_MAX];
 static uint8_t g_pre_claim_iserial_idx;
+
+static void dfu_sleep_ms(unsigned int ms)
+{
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    usleep((useconds_t)ms * 1000U);
+#endif
+}
 
 int usb_dfu_init(void)
 {
@@ -129,7 +149,7 @@ int usb_dfu_find(libusb_device_handle **handle, uint8_t *iserial_out)
              * this delay the first control transfer times out even though
              * the device is physically present.
              */
-            usleep(500000);  /* 500 ms: let usbipd vhci channel settle */
+            dfu_sleep_ms(500U);  /* 500 ms: let usbipd vhci channel settle */
             g_pre_claim_serial[0] = '\0';
             g_pre_claim_iserial_idx = desc.iSerialNumber;
             if (desc.iSerialNumber != 0) {
@@ -143,9 +163,11 @@ int usb_dfu_find(libusb_device_handle **handle, uint8_t *iserial_out)
                     if (n > 0)
                         break;
                     if (attempt < 4)
-                        usleep(200000);  /* usbipd control pipe may still be initializing */
+                        dfu_sleep_ms(200U);  /* usbipd control pipe may still be initializing */
                 }
                 if (n > 0) {
+                    if ((size_t)n >= sizeof(g_pre_claim_serial))
+                        n = (int)sizeof(g_pre_claim_serial) - 1;
                     g_pre_claim_serial[n] = '\0';
                     log_debug("pre-claim serial (idx %u): %s",
                               (unsigned)desc.iSerialNumber, g_pre_claim_serial);
@@ -169,7 +191,9 @@ int usb_dfu_find(libusb_device_handle **handle, uint8_t *iserial_out)
         return -1;
     }
 
+#if !defined(_WIN32)
     libusb_detach_kernel_driver(*handle, 0);  /* Linux: detach kernel driver; ignore error */
+#endif
 
     /* Claim interface 0 (DFU interface) */
     {
@@ -184,14 +208,16 @@ int usb_dfu_find(libusb_device_handle **handle, uint8_t *iserial_out)
             libusb_close(*handle);
             *handle = NULL;
 
+#if !defined(_WIN32)
             if (getenv("WSL_DISTRO_NAME")) {
                 system("powershell.exe -NoProfile -NonInteractive -Command "
                        "'try { usbipd detach --hardware-id 05ac:1227 2>$null } catch {}; "
                        "Start-Sleep -Milliseconds 2000; "
                        "try { usbipd attach --hardware-id 05ac:1227 --wsl 2>$null } catch {}' "
                        ">/dev/null 2>&1");
-                sleep(3); /* wait for re-enumeration */
+                dfu_sleep_ms(3000U); /* wait for re-enumeration */
             }
+#endif
             /* The caller (checkm8_exploit / usb_dfu_find retry) will call
              * usb_dfu_find again after returning error. */
             return -1;
@@ -233,26 +259,26 @@ static int read_string_descriptor_utf16_ascii(libusb_device_handle *handle,
                                               uint8_t index,
                                               unsigned char *buf, size_t buf_len)
 {
-    unsigned char raw[DFU_SERIAL_MAX * 2];
+    unsigned char raw[DFU_SERIAL_MAX * 2U];
     int ret;
-    int raw_len;
-    int out = 0;
-    int i;
+    size_t raw_len;
+    size_t out = 0;
+    size_t i;
 
     if (!handle || !buf || buf_len < 2 || index == 0)
         return LIBUSB_ERROR_INVALID_PARAM;
 
-    ret = libusb_get_string_descriptor(handle, index, 0x0409, raw, (int)sizeof(raw));
+    ret = libusb_get_string_descriptor(handle, index, 0x0409U, raw, (int)sizeof(raw));
     if (ret < 0)
         return ret;
-    raw_len = ret;
+    raw_len = (size_t)ret;
     if (raw_len < 2 || raw[1] != LIBUSB_DT_STRING)
         return LIBUSB_ERROR_IO;
 
-    for (i = 2; i + 1 < raw_len && out < (int)buf_len - 1; i += 2) {
+    for (i = 2; i + 1 < raw_len && out + 1 < buf_len; i += 2) {
         unsigned char lo = raw[i];
         unsigned char hi = raw[i + 1];
-        if (hi == 0 && lo >= 0x20 && lo <= 0x7E) {
+        if (hi == 0 && lo >= 0x20U && lo <= 0x7EU) {
             buf[out++] = lo;
         } else if (hi == 0 && (lo == '\r' || lo == '\n' || lo == '\t')) {
             buf[out++] = lo;
@@ -261,7 +287,7 @@ static int read_string_descriptor_utf16_ascii(libusb_device_handle *handle,
         }
     }
     buf[out] = '\0';
-    return out;
+    return (int)out;
 }
 
 /*
@@ -279,14 +305,18 @@ static int try_read_serial_descriptor(libusb_device_handle *handle,
     int ret = LIBUSB_ERROR_INVALID_PARAM;
     int attempt;
 
-    if (index == 0)
+    if (!handle || !buf || buf_len == 0 || index == 0)
         return LIBUSB_ERROR_INVALID_PARAM;
 
     for (attempt = 0; attempt < 3; attempt++) {
         ret = libusb_get_string_descriptor_ascii(handle, index,
-                                                 buf, (int)buf_len);
-        if (ret > 0)
+                                                 buf, (int)buf_len - 1);
+        if (ret > 0) {
+            if ((size_t)ret >= buf_len)
+                ret = (int)buf_len - 1;
+            buf[ret] = '\0';
             break;
+        }
         if (ret == 0 || ret == LIBUSB_ERROR_TIMEOUT) {
             int fb = read_string_descriptor_utf16_ascii(handle, index, buf, buf_len);
             if (fb > 0)
@@ -299,7 +329,7 @@ static int try_read_serial_descriptor(libusb_device_handle *handle,
         if (attempt < 2) {
             log_warn("serial descriptor read at idx %u: %s (attempt %d/3, retrying)",
                      (unsigned)index, libusb_strerror(ret), attempt + 1);
-            usleep(50000);
+            dfu_sleep_ms(50U);
         }
     }
     return ret;
@@ -347,7 +377,10 @@ int usb_dfu_read_info(libusb_device_handle *handle, uint8_t iserial_hint,
         log_debug("usb_dfu_read_info: using pre-claim serial cache (idx %u): %s",
                   (unsigned)iserial_hint, g_pre_claim_serial);
         chosen_len = (int)strlen(g_pre_claim_serial);
-        memcpy(buf, g_pre_claim_serial, (size_t)chosen_len + 1);
+        if ((size_t)chosen_len >= sizeof(buf))
+            chosen_len = (int)sizeof(buf) - 1;
+        memcpy(buf, g_pre_claim_serial, (size_t)chosen_len);
+        buf[chosen_len] = '\0';
         any_success = 1;
         all_product_string = 0;
     }
@@ -425,8 +458,7 @@ int usb_dfu_read_info(libusb_device_handle *handle, uint8_t iserial_hint,
                 sentinel_len = (int)sizeof(sentinel_buf) - 1;
             sentinel_buf[sentinel_len] = '\0';
             if (serial && serial_len > 0) {
-                strncpy(serial, (char *)sentinel_buf, serial_len - 1);
-                serial[serial_len - 1] = '\0';
+                snprintf(serial, serial_len, "%s", (char *)sentinel_buf);
             }
         }
         log_error("DFU serial descriptor at every probed index returned only the product string.");
@@ -443,8 +475,7 @@ int usb_dfu_read_info(libusb_device_handle *handle, uint8_t iserial_hint,
 
     /* Copy full serial string to caller */
     if (serial && serial_len > 0) {
-        strncpy(serial, (char *)buf, serial_len - 1);
-        serial[serial_len - 1] = '\0';
+        snprintf(serial, serial_len, "%s", (char *)buf);
     }
     (void)chosen_len;
 
@@ -487,7 +518,8 @@ int usb_dfu_send(libusb_device_handle *handle, const void *data, size_t len)
             chunk = DFU_MAX_TRANSFER;
 
         ret = usb_ctrl_transfer(handle, DFU_REQUEST_OUT, DFU_DNLOAD,
-                                block_num, 0, (unsigned char *)data + sent,
+                                block_num, 0,
+                                (unsigned char *)data + sent,
                                 (uint16_t)chunk, DFU_USB_TIMEOUT);
         if (ret < 0) {
             log_error("DFU DNLOAD failed at offset %zu: %s",
@@ -516,7 +548,7 @@ int usb_dfu_recv(libusb_device_handle *handle, void *buf, size_t len,
     *actual = 0;
 
     if (len > DFU_MAX_TRANSFER)
-        xfer_len = DFU_MAX_TRANSFER;
+        xfer_len = (uint16_t)DFU_MAX_TRANSFER;
     else
         xfer_len = (uint16_t)len;
 

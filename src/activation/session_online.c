@@ -1,8 +1,17 @@
 /* session_online.c -- Online activation stages 2 and 4 via Albert server. */
 
+#include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <stdio.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <curl/curl.h>
 #include "compat/plist_compat.h"
 
@@ -23,7 +32,13 @@ struct resp_buf {
 static size_t write_cb(void *ptr, size_t size, size_t nmemb, void *ud)
 {
     struct resp_buf *b = ud;
+    if (!b || !ptr)
+        return 0;
+    if (size != 0 && nmemb > SIZE_MAX / size)
+        return 0;
     size_t add = size * nmemb;
+    if (add > SIZE_MAX - b->len - 1)
+        return 0;
     uint8_t *tmp = realloc(b->data, b->len + add + 1);
     if (!tmp) return 0;
     b->data = tmp;
@@ -57,6 +72,10 @@ static int http_post(const char *url,
     curl_easy_setopt(curl, CURLOPT_WRITEDATA,      out);
     curl_easy_setopt(curl, CURLOPT_TIMEOUT,        HTTP_TIMEOUT_SECS);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 1L);
+#ifdef _WIN32
+    /* Allow libcurl schannel/OpenSSL on UCRT64 to use native or bundled CA store. */
+    curl_easy_setopt(curl, CURLOPT_SSL_OPTIONS,    CURLSSLOPT_NATIVE_CA);
+#endif
 
     CURLcode rc = curl_easy_perform(curl);
 
@@ -117,7 +136,7 @@ int session_drm_handshake_online(device_info_t *dev, plist_t session_info,
     log_info("[session_online] Got %zu bytes from drmHandshake", resp.len);
 
     tp_plist_from_memory((const char *)resp.data, (uint32_t)resp.len,
-                      handshake_response, NULL);
+                         handshake_response, NULL);
     free(resp.data);
 
     if (!*handshake_response) {
@@ -166,7 +185,13 @@ int session_device_activation_online(device_info_t *dev,
         return -1;
     }
 
-    body_len = strlen("activation-info=") + strlen(encoded);
+    size_t enc_len = strlen(encoded);
+    size_t prefix_len = strlen("activation-info=");
+    if (enc_len > SIZE_MAX - prefix_len - 1) {
+        curl_free(encoded);
+        return -1;
+    }
+    body_len = prefix_len + enc_len;
     body = malloc(body_len + 1);
     if (!body) { curl_free(encoded); return -1; }
     snprintf(body, body_len + 1, "activation-info=%s", encoded);
@@ -185,7 +210,7 @@ int session_device_activation_online(device_info_t *dev,
     log_info("[session_online] Got %zu bytes from deviceActivation", resp.len);
 
     tp_plist_from_memory((const char *)resp.data, (uint32_t)resp.len,
-                      activation_record, NULL);
+                         activation_record, NULL);
     free(resp.data);
 
     if (!*activation_record) {
@@ -381,7 +406,7 @@ skip_ingest:
 
     /* Parse and dump top-level keys of the handshake response */
     tp_plist_from_memory((const char *)resp.data, (uint32_t)resp.len,
-                      &hs_resp, NULL);
+                         &hs_resp, NULL);
     free(resp.data);
 
     if (hs_resp) {

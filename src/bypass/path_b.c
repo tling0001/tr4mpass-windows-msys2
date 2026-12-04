@@ -11,8 +11,21 @@
  * Identity manipulation internals are in path_b_identity.c.
  */
 
+#include <stdint.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#else
 #include <unistd.h>
+#endif
+
 #include <plist/plist.h>
 #include <libusb.h>
 #include <libimobiledevice/libimobiledevice.h>
@@ -28,14 +41,14 @@
 #include "device/usb_dfu.h"
 #include "util/log.h"
 
-/* Polling interval (2 s) and max wait for device mode transitions */
-#define REBOOT_POLL_USEC     2000000
+/* Polling interval (2000 ms) and max wait for device mode transitions */
+#define REBOOT_POLL_MS       2000U
 #define RECOVERY_WAIT_SECS   60
 #define NORMAL_WAIT_SECS     90
 
 /* Apple USB IDs */
-#define APPLE_VID_PATH_B     0x05AC
-#define RECOVERY_PID_PATH_B  0x1281
+#define APPLE_VID_PATH_B     0x05ACU
+#define RECOVERY_PID_PATH_B  0x1281U
 
 /* Forward declarations for module callbacks. */
 static int path_b_probe(device_info_t *dev);
@@ -47,6 +60,15 @@ const bypass_module_t path_b_module = {
     .probe       = path_b_probe,
     .execute     = path_b_execute
 };
+
+static void path_b_sleep_ms(unsigned int ms)
+{
+#ifdef _WIN32
+    Sleep((DWORD)ms);
+#else
+    usleep((useconds_t)ms * 1000U);
+#endif
+}
 
 /*
  * path_b_probe -- Check if this device is eligible for Path B.
@@ -96,14 +118,14 @@ static int step_reboot_to_recovery(device_info_t *dev)
 
     log_info("[path_b] Step 1/10: Rebooting device from DFU to recovery mode...");
 
-    if (!dev->usb) {
+    if (!dev || !dev->usb) {
         log_error("[path_b] No USB handle -- device not in DFU mode");
         return -1;
     }
 
     /* DFU_ABORT: bmRequestType=0x21 (class, interface, host-to-device),
      * bRequest=DFU_ABORT(6), wValue=0, wIndex=0, wLength=0 */
-    libusb_control_transfer(dev->usb, 0x21, 6, 0, 0, NULL, 0, 1000);
+    (void)libusb_control_transfer(dev->usb, 0x21U, 6U, 0U, 0U, NULL, 0U, 1000U);
 
     /* Release DFU handle -- device is resetting */
     usb_dfu_close(dev->usb);
@@ -118,12 +140,11 @@ static int step_reboot_to_recovery(device_info_t *dev)
     }
 
     while (elapsed < RECOVERY_WAIT_SECS) {
-        usleep(REBOOT_POLL_USEC);
+        path_b_sleep_ms(REBOOT_POLL_MS);
         elapsed += 2;
 
         count = libusb_get_device_list(ctx, &devs);
         if (count < 0) {
-            libusb_free_device_list(devs, 1);
             continue;
         }
 
@@ -137,6 +158,7 @@ static int step_reboot_to_recovery(device_info_t *dev)
         }
 
         libusb_free_device_list(devs, 1);
+        devs = NULL;
 
         if (found) {
             log_info("[path_b] Recovery mode detected (%ds)", elapsed);
@@ -214,12 +236,13 @@ static int step_reboot_to_normal(device_info_t *dev)
 
     /* Poll for normal mode */
     while (elapsed < NORMAL_WAIT_SECS) {
-        usleep(REBOOT_POLL_USEC);
+        path_b_sleep_ms(REBOOT_POLL_MS);
         elapsed += 2;
 
         if (idevice_get_device_list(&devices, &count) == IDEVICE_E_SUCCESS
             && count > 0) {
             idevice_device_list_free(devices);
+            devices = NULL;
             log_info("[path_b] Device visible in normal mode (%ds)", elapsed);
             break;
         }
@@ -250,7 +273,7 @@ static int step_reboot_to_normal(device_info_t *dev)
 }
 
 /*
- * step_detect_signal -- Steps 4-5: detect and display signal info.
+ * step_detect_signal -- Step 4: detect and display signal info.
  */
 static int step_detect_signal(device_info_t *dev)
 {
@@ -266,7 +289,7 @@ static int step_detect_signal(device_info_t *dev)
 }
 
 /*
- * step_session_handshake -- Steps 4-6: session info + drmHandshake + activation info.
+ * step_session_handshake -- Steps 5-7: session info + drmHandshake + activation info.
  * On success, *out_response and *out_info are set (caller must free both).
  */
 static int step_session_handshake(device_info_t *dev,
@@ -277,6 +300,13 @@ static int step_session_handshake(device_info_t *dev,
     plist_t response = NULL;
     plist_t info     = NULL;
     int     rc;
+
+    if (!dev || !out_response || !out_info) {
+        return -1;
+    }
+
+    *out_response = NULL;
+    *out_info     = NULL;
 
     /* Step 5: get session info blob from device */
     log_info("[path_b] Step 5/10: Requesting session info...");
@@ -302,8 +332,8 @@ static int step_session_handshake(device_info_t *dev,
     rc = session_create_activation_info(dev, response, &info);
     if (rc != 0 || !info) {
         log_error("[path_b] Failed to create activation info");
-        plist_free(session);
         plist_free(response);
+        plist_free(session);
         return -1;
     }
     log_info("[path_b] Activation info created");
@@ -316,7 +346,7 @@ static int step_session_handshake(device_info_t *dev,
 }
 
 /*
- * step_activate -- Step 7: build A12+ record and activate with session.
+ * step_activate -- Step 8: build A12+ record and activate with session.
  */
 static int step_activate(device_info_t *dev, plist_t response)
 {
@@ -345,7 +375,7 @@ static int step_activate(device_info_t *dev, plist_t response)
 }
 
 /*
- * step_deletescript -- Step 8: run post-bypass cleanup.
+ * step_deletescript -- Step 9: run post-bypass cleanup.
  */
 static int step_deletescript(device_info_t *dev)
 {
@@ -366,7 +396,7 @@ static int step_deletescript(device_info_t *dev)
 }
 
 /*
- * step_verify -- Step 9: check if activation was successful.
+ * step_verify -- Step 10: check if activation was successful.
  */
 static int step_verify(device_info_t *dev)
 {
@@ -401,9 +431,15 @@ static int path_b_execute(device_info_t *dev)
     plist_t info     = NULL;
     int     rc;
 
+    if (!dev) {
+        log_error("[path_b] NULL device in execute");
+        return -1;
+    }
+
     log_info("[path_b] === Starting A12+ bypass (Path B) ===");
     log_info("[path_b] Device: %s (CPID 0x%04X, ECID 0x%llX)",
-             dev->product_type, dev->cpid,
+             dev->product_type ? dev->product_type : "unknown",
+             (unsigned)dev->cpid,
              (unsigned long long)dev->ecid);
 
     /* Step 1: DFU -> recovery mode transition */
@@ -443,10 +479,10 @@ static int path_b_execute(device_info_t *dev)
     plist_free(response);
     plist_free(info);
 
-    /* Step 8: deletescript cleanup */
+    /* Step 9: deletescript cleanup */
     step_deletescript(dev);
 
-    /* Step 9: verify activation */
+    /* Step 10: verify activation */
     rc = step_verify(dev);
 
     if (rc == 0) {

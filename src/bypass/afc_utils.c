@@ -5,50 +5,59 @@
  * device maps to /var/mobile/Media/.
  */
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <libimobiledevice/afc.h>
 #include <libimobiledevice/lockdown.h>
 #include "bypass/afc_utils.h"
 #include "util/log.h"
 
 /*
- * afc_err_str -- Convert an afc_error_t code to a human-readable string.
- * Named differently from afc_err_str() to avoid conflict with
+ * tp_afc_err_str -- Convert an afc_error_t code to a human-readable string.
+ * Named differently from afc_strerror() to avoid conflict with
  * libimobiledevice >= 1.4.0 which exports that symbol.
  */
-static const char *afc_err_str(afc_error_t err)
+static const char *tp_afc_err_str(afc_error_t err)
 {
     switch (err) {
-    case AFC_E_SUCCESS:              return "success";
-    case AFC_E_UNKNOWN_ERROR:        return "unknown error";
-    case AFC_E_OP_HEADER_INVALID:    return "operation header invalid";
-    case AFC_E_NO_RESOURCES:         return "no resources";
-    case AFC_E_READ_ERROR:           return "read error";
-    case AFC_E_WRITE_ERROR:          return "write error";
-    case AFC_E_UNKNOWN_PACKET_TYPE:  return "unknown packet type";
-    case AFC_E_INVALID_ARG:          return "invalid argument";
-    case AFC_E_OBJECT_NOT_FOUND:     return "object not found";
-    case AFC_E_OBJECT_IS_DIR:        return "object is a directory";
-    case AFC_E_PERM_DENIED:          return "permission denied";
+    case AFC_E_SUCCESS:               return "success";
+    case AFC_E_UNKNOWN_ERROR:         return "unknown error";
+    case AFC_E_OP_HEADER_INVALID:     return "operation header invalid";
+    case AFC_E_NO_RESOURCES:          return "no resources";
+    case AFC_E_READ_ERROR:            return "read error";
+    case AFC_E_WRITE_ERROR:           return "write error";
+    case AFC_E_UNKNOWN_PACKET_TYPE:   return "unknown packet type";
+    case AFC_E_INVALID_ARG:           return "invalid argument";
+    case AFC_E_OBJECT_NOT_FOUND:      return "object not found";
+    case AFC_E_OBJECT_IS_DIR:         return "object is a directory";
+    case AFC_E_PERM_DENIED:           return "permission denied";
     case AFC_E_SERVICE_NOT_CONNECTED: return "service not connected";
-    case AFC_E_OP_TIMEOUT:           return "operation timeout";
-    case AFC_E_TOO_MUCH_DATA:        return "too much data";
-    case AFC_E_END_OF_DATA:          return "end of data";
-    case AFC_E_OP_NOT_SUPPORTED:     return "operation not supported";
-    case AFC_E_OBJECT_EXISTS:        return "object exists";
-    case AFC_E_OBJECT_BUSY:          return "object busy";
-    case AFC_E_NO_SPACE_LEFT:        return "no space left";
-    case AFC_E_OP_WOULD_BLOCK:       return "operation would block";
-    case AFC_E_IO_ERROR:             return "I/O error";
-    case AFC_E_OP_INTERRUPTED:       return "operation interrupted";
-    case AFC_E_OP_IN_PROGRESS:       return "operation in progress";
-    case AFC_E_INTERNAL_ERROR:       return "internal error";
-    case AFC_E_MUX_ERROR:            return "mux error";
-    case AFC_E_NO_MEM:               return "no memory";
-    case AFC_E_NOT_ENOUGH_DATA:      return "not enough data";
-    case AFC_E_DIR_NOT_EMPTY:        return "directory not empty";
-    default:                         return "unknown AFC error";
+    case AFC_E_OP_TIMEOUT:            return "operation timeout";
+    case AFC_E_TOO_MUCH_DATA:         return "too much data";
+    case AFC_E_END_OF_DATA:           return "end of data";
+    case AFC_E_OP_NOT_SUPPORTED:      return "operation not supported";
+    case AFC_E_OBJECT_EXISTS:         return "object exists";
+    case AFC_E_OBJECT_BUSY:           return "object busy";
+    case AFC_E_NO_SPACE_LEFT:         return "no space left";
+    case AFC_E_OP_WOULD_BLOCK:        return "operation would block";
+    case AFC_E_IO_ERROR:              return "I/O error";
+    case AFC_E_OP_INTERRUPTED:        return "operation interrupted";
+    case AFC_E_OP_IN_PROGRESS:        return "operation in progress";
+    case AFC_E_INTERNAL_ERROR:        return "internal error";
+    case AFC_E_MUX_ERROR:             return "mux error";
+    case AFC_E_NO_MEM:                return "no memory";
+    case AFC_E_NOT_ENOUGH_DATA:       return "not enough data";
+    case AFC_E_DIR_NOT_EMPTY:         return "directory not empty";
+    default:                          return "unknown AFC error";
     }
 }
 
@@ -75,7 +84,7 @@ int afc_connect_service(device_info_t *dev, afc_client_t *client,
     lockdownd_service_descriptor_free(svc);
 
     if (aerr != AFC_E_SUCCESS) {
-        log_error("[afc] afc_client_new failed: %s", afc_err_str(aerr));
+        log_error("[afc] afc_client_new failed: %s", tp_afc_err_str(aerr));
         return -1;
     }
 
@@ -101,7 +110,7 @@ int afc_write_file(afc_client_t client, const char *path,
     uint32_t written = 0;
     afc_error_t err;
 
-    if (!client || !path || !data) {
+    if (!client || !path || (!data && len > 0)) {
         log_error("[afc] Invalid arguments to afc_write_file");
         return -1;
     }
@@ -109,7 +118,7 @@ int afc_write_file(afc_client_t client, const char *path,
     err = afc_file_open(client, path, AFC_FOPEN_WR, &handle);
     if (err != AFC_E_SUCCESS) {
         log_error("[afc] Cannot open '%s' for writing: %s",
-                  path, afc_err_str(err));
+                  path, tp_afc_err_str(err));
         return -1;
     }
 
@@ -117,7 +126,7 @@ int afc_write_file(afc_client_t client, const char *path,
     afc_file_close(client, handle);
 
     if (err != AFC_E_SUCCESS) {
-        log_error("[afc] Write to '%s' failed: %s", path, afc_err_str(err));
+        log_error("[afc] Write to '%s' failed: %s", path, tp_afc_err_str(err));
         return -1;
     }
 
@@ -139,7 +148,7 @@ int afc_read_file(afc_client_t client, const char *path,
     err = afc_file_open(client, path, AFC_FOPEN_RDONLY, &handle);
     if (err != AFC_E_SUCCESS) {
         log_error("[afc] Cannot open '%s' for reading: %s",
-                  path, afc_err_str(err));
+                  path, tp_afc_err_str(err));
         return -1;
     }
 
@@ -147,7 +156,7 @@ int afc_read_file(afc_client_t client, const char *path,
     while (total_read < max_len) {
         uint32_t bytes_read = 0;
         uint32_t chunk = max_len - total_read;
-        if (chunk > 65536) chunk = 65536;
+        if (chunk > 65536u) chunk = 65536u;
 
         err = afc_file_read(client, handle, buf + total_read,
                             chunk, &bytes_read);
@@ -173,21 +182,23 @@ int afc_list_dir(afc_client_t client, const char *path)
 
     err = afc_read_directory(client, path, &entries);
     if (err != AFC_E_SUCCESS) {
-        log_error("[afc] Cannot list '%s': %s", path, afc_err_str(err));
+        log_error("[afc] Cannot list '%s': %s", path, tp_afc_err_str(err));
         return -1;
     }
 
     log_info("[afc] Directory listing of '%s':", path);
-    for (int i = 0; entries[i] != NULL; i++) {
-        /* Skip . and .. */
-        if (strcmp(entries[i], ".") == 0 || strcmp(entries[i], "..") == 0)
-            continue;
-        log_info("  %s", entries[i]);
-        count++;
+    if (entries) {
+        for (int i = 0; entries[i] != NULL; i++) {
+            /* Skip . and .. */
+            if (strcmp(entries[i], ".") == 0 || strcmp(entries[i], "..") == 0)
+                continue;
+            log_info("  %s", entries[i]);
+            count++;
+        }
+        afc_dictionary_free(entries);
     }
     log_info("[afc] %d entries", count);
 
-    afc_dictionary_free(entries);
     return count;
 }
 
@@ -199,10 +210,14 @@ int afc_file_exists(afc_client_t client, const char *path)
     if (!client || !path) return -1;
 
     err = afc_get_file_info(client, path, &info);
-    if (err == AFC_E_SUCCESS && info) {
-        afc_dictionary_free(info);
+    if (err == AFC_E_SUCCESS) {
+        if (info)
+            afc_dictionary_free(info);
         return 1;
     }
+
+    if (info)
+        afc_dictionary_free(info);
 
     if (err == AFC_E_OBJECT_NOT_FOUND)
         return 0;
@@ -221,7 +236,7 @@ int afc_remove_file(afc_client_t client, const char *path)
 
     err = afc_remove_path(client, path);
     if (err != AFC_E_SUCCESS) {
-        log_error("[afc] Cannot remove '%s': %s", path, afc_err_str(err));
+        log_error("[afc] Cannot remove '%s': %s", path, tp_afc_err_str(err));
         return -1;
     }
 

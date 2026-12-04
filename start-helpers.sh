@@ -51,15 +51,10 @@ detect_os() {
             fi
             ;;
         MINGW*|MSYS*|CYGWIN*)
-                DETECTED_OS="linux"
-                msg_ok "Detected OS: Windows - MSYS2 (Experimental)"
+            DETECTED_OS="msys2"
+            msg_ok "Detected OS: Windows MSYS2 (${MSYSTEM:-MSYS2})"
             ;;
         *)
-            if [ -n "${MSYSTEM:-}" ]; then
-                msg_err "Native Windows (MSYS2/Git Bash) is not supported."
-                msg_info "Please use Windows Subsystem for Linux (WSL) instead."
-                exit 1
-            fi
             msg_err "Unsupported platform: $kernel"
             exit 1
             ;;
@@ -89,6 +84,10 @@ detect_linux_pm() {
 
 check_missing_deps() {
     MISSING_DEPS=()
+    if ! command -v pkg-config >/dev/null 2>&1; then
+        MISSING_DEPS+=("${PKGCONFIG_DEPS[@]}")
+        return 0
+    fi
     for dep in "${PKGCONFIG_DEPS[@]}"; do
         if ! pkg-config --exists "$dep" 2>/dev/null; then
             MISSING_DEPS+=("$dep")
@@ -109,10 +108,6 @@ install_deps_macos() {
     msg_ok "Homebrew dependencies installed."
 }
 
-# openssl and curl are keg-only under Homebrew; their .pc files never
-# land on the default pkg-config search path. Prepend the two prefixes
-# so pkg-config can find libcrypto and libcurl without editing the
-# Makefile.
 macos_prep_pkgconfig() {
     if ! command -v brew >/dev/null 2>&1; then
         return 0
@@ -125,6 +120,18 @@ macos_prep_pkgconfig() {
     if [ -n "$extra" ]; then
         export PKG_CONFIG_PATH="${extra}${PKG_CONFIG_PATH:+:${PKG_CONFIG_PATH}}"
     fi
+}
+
+install_deps_msys2() {
+    if ! command -v pacman >/dev/null 2>&1; then
+        msg_err "pacman not found in MSYS2 environment."
+        exit 1
+    fi
+
+    local msys_pkgs="base-devel mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-libimobiledevice mingw-w64-ucrt-x86_64-libirecovery mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-libplist mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libssh2 mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-pkgconf"
+    msg_info "Installing MSYS2 UCRT64 dependencies via pacman..."
+    pacman -S --needed --noconfirm $msys_pkgs
+    msg_ok "MSYS2 UCRT64 dependencies installed."
 }
 
 install_deps_linux_apt() {
@@ -160,13 +167,6 @@ install_deps_linux_dnf() {
     msg_ok "DNF dependencies installed."
 }
 
-install_deps_linux_pacman() {
-    local pacman_pkgs="base-devel mingw-w64-ucrt-x86_64-toolchain mingw-w64-ucrt-x86_64-libimobiledevice mingw-w64-ucrt-x86_64-libirecovery mingw-w64-ucrt-x86_64-libusb mingw-w64-ucrt-x86_64-libplist mingw-w64-ucrt-x86_64-openssl mingw-w64-ucrt-x86_64-libssh2 mingw-w64-ucrt-x86_64-curl mingw-w64-ucrt-x86_64-pkgconf"
-    msg_info "Installing dependencies via pacman..."
-    pacman -S --needed --noconfirm $pacman_pkgs
-    msg_ok "pacman dependencies installed."
-}
-
 install_deps_linux_zypper() {
     local zypper_pkgs="libimobiledevice-devel libirecovery-devel libusb-1_0-devel libplist-2_0-devel openssl-devel libssh2-devel libcurl-devel pkg-config gcc make"
     msg_info "Installing dependencies via zypper..."
@@ -186,7 +186,10 @@ install_deps() {
         macos_prep_pkgconfig
     fi
 
-    if ! command -v pkg-config >/dev/null 2>&1; then
+    if [ "$DETECTED_OS" = "msys2" ] && ! command -v pkg-config >/dev/null 2>&1; then
+        msg_warn "pkg-config not found in MSYS2, installing mingw-w64-ucrt-x86_64-pkgconf..."
+        pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-pkgconf
+    elif [ "$DETECTED_OS" != "msys2" ] && ! command -v pkg-config >/dev/null 2>&1; then
         msg_warn "pkg-config not found, installing it first..."
         case "$DETECTED_OS" in
             macos) brew install pkg-config ;;
@@ -195,7 +198,7 @@ install_deps() {
                 case "$LINUX_PM" in
                     apt)    sudo apt-get update -qq && sudo apt-get install -y pkg-config ;;
                     dnf)    sudo dnf install -y pkg-config ;;
-                    pacman)  pacman -S --needed --noconfirm mingw-w64-ucrt-x86_64-pkgconf ;;
+                    pacman) sudo pacman -S --needed --noconfirm pkg-config ;;
                     zypper) sudo zypper install -y pkg-config ;;
                     apk)    sudo apk add --no-cache pkgconfig ;;
                 esac
@@ -217,12 +220,15 @@ install_deps() {
             install_deps_macos
             macos_prep_pkgconfig
             ;;
+        msys2)
+            install_deps_msys2
+            ;;
         linux|wsl)
             detect_linux_pm
             case "$LINUX_PM" in
                 apt)    install_deps_linux_apt ;;
                 dnf)    install_deps_linux_dnf ;;
-                pacman) install_deps_linux_pacman ;;
+                pacman) sudo pacman -S --needed --noconfirm base-devel libimobiledevice libirecovery libusb libplist openssl libssh2 curl pkg-config ;;
                 zypper) install_deps_linux_zypper ;;
                 apk)    install_deps_linux_apk ;;
             esac
@@ -246,36 +252,53 @@ install_deps() {
 # Build                                                               #
 # ------------------------------------------------------------------ #
 
+resolve_binary_path() {
+    if [ -f "$BINARY" ]; then
+        printf '%s\n' "$BINARY"
+        return 0
+    fi
+    if [ "$DETECTED_OS" = "msys2" ] && [ -f "${BINARY}.exe" ]; then
+        printf '%s\n' "${BINARY}.exe"
+        return 0
+    fi
+    printf '%s\n' "$BINARY"
+}
+
 build_project() {
-    if [ -f "$BINARY" ] && [ -x "$BINARY" ]; then
-        msg_ok "Binary already built: $BINARY"
+    local target_bin
+    target_bin="$(resolve_binary_path)"
+
+    if [ -f "$target_bin" ] && [ -x "$target_bin" ]; then
+        msg_ok "Binary already built: $target_bin"
         return 0
     fi
 
-    if [ -d "$BINARY" ]; then
-        msg_err "Expected binary at $BINARY but found a directory."
-        msg_info "Remove it and rebuild: rm -rf '$BINARY' && make clean && make"
+    if [ -d "$target_bin" ]; then
+        msg_err "Expected binary at $target_bin but found a directory."
+        msg_info "Remove it and rebuild: rm -rf '$target_bin' && make clean && make"
         exit 1
     fi
 
     msg_info "Building tr4mpass..."
-    if ! (cd "$SCRIPT_DIR" && make clean && make); then
+    if ! (cd "${SCRIPT_DIR:-.}" && make clean && make); then
         msg_err "Build failed. Check compiler output above."
         msg_info "If the linker reports 'library not found for -lssh2', install libssh2"
         msg_info "  macOS:  brew install libssh2"
         msg_info "  Debian: sudo apt install libssh2-1-dev"
         msg_info "  Fedora: sudo dnf install libssh2-devel"
         msg_info "  Arch:   sudo pacman -S libssh2"
+        msg_info "  MSYS2:  pacman -S --needed mingw-w64-ucrt-x86_64-libssh2"
         exit 1
     fi
 
-    if [ ! -f "$BINARY" ]; then
-        msg_err "Build completed but binary not found at $BINARY."
+    target_bin="$(resolve_binary_path)"
+    if [ ! -f "$target_bin" ]; then
+        msg_err "Build completed but binary not found at $target_bin."
         exit 1
     fi
 
-    if [ ! -x "$BINARY" ]; then
-        msg_err "Binary exists but is not executable. Run: chmod +x $BINARY"
+    if [ ! -x "$target_bin" ]; then
+        msg_err "Binary exists but is not executable. Run: chmod +x '$target_bin'"
         exit 1
     fi
 
@@ -295,6 +318,19 @@ check_dfu() {
         linux|wsl)
             if command -v lsusb >/dev/null 2>&1; then
                 lsusb 2>/dev/null | grep -q "05ac:1227"
+                return $?
+            fi
+            return 1
+            ;;
+        msys2)
+            if command -v lsusb >/dev/null 2>&1; then
+                lsusb 2>/dev/null | grep -q "05ac:1227"
+                return $?
+            fi
+            if command -v powershell.exe >/dev/null 2>&1; then
+                powershell.exe -NoProfile -NonInteractive -Command \
+                    "Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { \$_.InstanceId -match 'VID_05AC.*PID_1227' } | Select-Object -First 1" \
+                    2>/dev/null | grep -qi "1227"
                 return $?
             fi
             return 1
@@ -326,7 +362,7 @@ check_wsl_usb_passthrough() {
     echo "       winget install usbipd"
     echo "  3. Re-run ./start.sh after attaching."
     echo ""
-    if lsusb 2>/dev/null | grep -q "05ac"; then
+    if command -v lsusb >/dev/null 2>&1 && lsusb 2>/dev/null | grep -q "05ac"; then
         msg_ok "Apple device visible via lsusb -- USB passthrough is working."
     else
         msg_err "No Apple USB device visible in WSL. Complete the passthrough steps above."
@@ -334,17 +370,6 @@ check_wsl_usb_passthrough() {
 }
 
 start_usbipd_auto_attach() {
-    # On WSL, launch usbipd auto-attach in the background so the device
-    # is automatically re-attached after each USB reset during the exploit.
-    # This is critical for checkm8: the exploit intentionally resets the
-    # USB bus, and usbipd drops the attachment on every disconnect.
-    #
-    # Uses --hardware-id 05ac:1227 (Apple DFU VID:PID) so we don't need
-    # to know the bus ID.  Runs via powershell.exe (Windows-side) with
-    # the process in a hidden window so there's no visible popup.
-    #
-    # Returns the Windows PID in USBIPD_AUTOATTACH_PID, or empty string
-    # on failure (non-fatal -- exploit may still succeed on first try).
     USBIPD_AUTOATTACH_PID=""
     if [ "$DETECTED_OS" != "wsl" ]; then
         return 0
@@ -369,22 +394,20 @@ stop_usbipd_auto_attach() {
     if [ -z "${USBIPD_AUTOATTACH_PID:-}" ]; then
         return 0
     fi
-    powershell.exe -NoProfile -Command \
-        "Stop-Process -Id $USBIPD_AUTOATTACH_PID -Force -ErrorAction SilentlyContinue" \
-        2>/dev/null || true
+    if command -v powershell.exe >/dev/null 2>&1; then
+        powershell.exe -NoProfile -Command \
+            "Stop-Process -Id $USBIPD_AUTOATTACH_PID -Force -ErrorAction SilentlyContinue" \
+            2>/dev/null || true
+    fi
     USBIPD_AUTOATTACH_PID=""
 }
 
 ensure_usbmuxd() {
-    # usbmuxd is required for idevice_id to see normal-mode devices.
-    # If it's not running, attempt a non-interactive start (never block
-    # for a sudo password -- if it fails we fall back gracefully).
     if ! command -v usbmuxd >/dev/null 2>&1; then
-        return 0  # not installed; check_normal will fail gracefully
+        return 0
     fi
-    if ! pgrep -x usbmuxd >/dev/null 2>&1; then
+    if command -v pgrep >/dev/null 2>&1 && ! pgrep -x usbmuxd >/dev/null 2>&1; then
         msg_info "usbmuxd not running, attempting to start it..."
-        # -n = non-interactive: fail immediately instead of prompting
         usbmuxd -n 2>/dev/null || usbmuxd 2>/dev/null || true
         sleep 1
         if pgrep -x usbmuxd >/dev/null 2>&1; then
@@ -404,13 +427,10 @@ wait_for_device() {
     msg_info "Connect your iOS device via USB cable."
     echo ""
 
-    # Ensure usbmuxd is running so idevice_id can see normal-mode devices.
     if [ "$DETECTED_OS" = "linux" ] || [ "$DETECTED_OS" = "wsl" ]; then
         ensure_usbmuxd
     fi
 
-    # On WSL show the USB passthrough instructions up front so the user
-    # sees them immediately, rather than discovering them mid-poll.
     if [ "$DETECTED_OS" = "wsl" ]; then
         check_wsl_usb_passthrough
         echo ""
@@ -446,14 +466,13 @@ wait_for_device() {
 parse_device_info() {
     local output
     local dfu_serial_fallback
+    local target_bin
 
     DEV_MODEL="" DEV_CHIP_NAME="" DEV_CPID="" DEV_ECID="" DEV_IOS=""
     DEV_SERIAL="" DEV_IMEI="" DEV_CHECKM8="" DEV_DFU=""
     DEV_BYPASS="(none)"
     DEV_STATUS="UNSUPPORTED"
 
-    # On Linux/WSL DFU, prefer lsusb directly so the wrapper does not
-    # consume a libusb session before the real exploit starts.
     if [ "$DEVICE_MODE" = "dfu" ] && command -v lsusb >/dev/null 2>&1; then
         dfu_serial_fallback="$(
             lsusb -v -d 05ac:1227 2>/dev/null |
@@ -485,7 +504,8 @@ parse_device_info() {
         return 0
     fi
 
-    output="$("$BINARY" --detect-only 2>&1)" || true
+    target_bin="$(resolve_binary_path)"
+    output="$("$target_bin" --detect-only 2>&1)" || true
 
     if [ -z "$output" ]; then
         msg_err "Device query returned no output (binary may have crashed or device disconnected)."
@@ -504,8 +524,6 @@ parse_device_info() {
     DEV_CHECKM8="$(echo "$output" | grep "checkm8 vuln:" | sed 's/.*checkm8 vuln:[[:space:]]*//')"
     DEV_DFU="$(echo "$output" | grep "DFU Mode:" | sed 's/.*DFU Mode:[[:space:]]*//')"
 
-    # Fallback: if libusb string descriptor reads time out, parse CPID/ECID
-    # from lsusb's iSerial line so the exploit can proceed with --cpid/--ecid.
     if [ "$DEVICE_MODE" = "dfu" ] &&
        { [ -z "$DEV_CPID" ] || [ "$DEV_CPID" = "0x0000" ]; } &&
        command -v lsusb >/dev/null 2>&1; then

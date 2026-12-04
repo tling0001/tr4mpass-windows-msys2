@@ -18,10 +18,20 @@
  *   so mobileactivationd accepts locally-crafted responses.
  */
 
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include <libimobiledevice/mobileactivation.h>
+#include <plist/plist.h>
+
 #include "activation/session.h"
 #include "activation/activation.h"
 #include "util/log.h"
@@ -81,7 +91,7 @@ static int ma_session_start(device_info_t *dev, mobileactivation_client_t *ma)
  *   User-Agent: ACTIVATION_USER_AGENT, Timeout: 5s
  * Offline: construct locally -- patched mobileactivationd accepts it.
  */
-static plist_t build_offline_handshake(device_info_t *dev,
+static plist_t build_offline_handshake(const device_info_t *dev,
                                        plist_t session_info)
 {
     plist_t response = NULL;

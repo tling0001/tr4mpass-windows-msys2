@@ -6,6 +6,13 @@
 #include <string.h>
 #include <getopt.h>
 
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#endif
+
 #include "tr4mpass.h"
 #include "device/device.h"
 #include "device/usb_dfu.h"
@@ -32,6 +39,17 @@ typedef struct {
     int has_cpid_override;
     int has_ecid_override;
 } cli_opts_t;
+
+#ifdef _WIN32
+static void configure_console_utf8(void)
+{
+    SetConsoleOutputCP(CP_UTF8);
+}
+#else
+static void configure_console_utf8(void)
+{
+}
+#endif
 
 static void print_banner(void)
 {
@@ -85,11 +103,12 @@ static int parse_args(int argc, char *argv[], cli_opts_t *opts)
     memset(opts, 0, sizeof(*opts));
 
     /*
-     * Silence getopt's own errno print for unknown flags -- the
-     * bypass-pipeline long options (handled later by
+     * Reset and silence getopt's own error output for unknown flags --
+     * the bypass-pipeline long options (handled earlier by
      * cli_parse_bypass_flags) show up here as '?' and should not
      * abort the program.
      */
+    optind = 1;
     opterr = 0;
 
     int c;
@@ -240,6 +259,7 @@ int main(int argc, char *argv[])
     device_info_t dev;
     int ret;
 
+    configure_console_utf8();
     print_banner();
 
     /*

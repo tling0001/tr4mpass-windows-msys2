@@ -1,11 +1,8 @@
 /*
- * path_a_ssh.c -- SSH/SCP jailbreak layer for Path A.
+ * path_a_ssh.c -- SSH/SCP session orchestration layer for Path A.
  *
- * After the ramdisk boots with dropbear listening on localhost:2222,
- * this module opens an SSH session and runs the commands that remount
- * the rootfs rw, apply AMFI patches, and stage mobileactivationd
- * replacement.  The low-level libssh2 plumbing lives in
- * path_a_ssh_helpers.c; everything here is flow control.
+ * Opens a session to the target environment and runs remote commands
+ * and file transfers via path_a_ssh_helpers.c.
  */
 
 #include "bypass/path_a_internal.h"
@@ -13,11 +10,22 @@
 #include "device/device.h"
 #include "util/log.h"
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#ifndef S_ISREG
+#define S_ISREG(m) (((m) & _S_IFMT) == _S_IFREG)
+#endif
+#endif
 
 #define MAD_REMOTE_PATH   "/mnt1/usr/libexec/mobileactivationd"
 #define MAD_BACKUP_CMD    "cp " MAD_REMOTE_PATH " " MAD_REMOTE_PATH ".bak"
@@ -26,19 +34,41 @@
 #define MAD_VERIFY_CMD    "stat -c '%a %U:%G' " MAD_REMOTE_PATH
 
 static const char *
+get_env_var(const char *key)
+{
+#ifdef _WIN32
+    static char buf[MAX_PATH * 2];
+    DWORD n = GetEnvironmentVariableA(key, buf, (DWORD)sizeof(buf));
+    if (n > 0 && n < (DWORD)sizeof(buf))
+        return buf;
+    if (n >= (DWORD)sizeof(buf)) {
+        log_error("path_a_ssh: environment value too long for %s", key);
+        return NULL;
+    }
+#endif
+    return getenv(key);
+}
+
+static const char *
 env_or(const char *key, const char *fallback)
 {
-    const char *v = getenv(key);
+    const char *v = get_env_var(key);
     return (v && *v) ? v : fallback;
 }
 
 static int
 env_port_or(const char *key, int fallback)
 {
-    const char *v = getenv(key);
+    const char *v = get_env_var(key);
+    long val;
+    char *end;
+
     if (!v || !*v)
         return fallback;
-    return atoi(v);
+    val = strtol(v, &end, 10);
+    if (end == v || *end != '\0' || val <= 0 || val > 65535)
+        return fallback;
+    return (int)val;
 }
 
 static int
@@ -98,11 +128,7 @@ path_a_jailbreak(device_info_t *dev)
         return -1;
     }
 
-    /*
-     * Remount rootfs read-write.  On apfs-based devices the first call
-     * succeeds; on older hfs ramdisks we fall back.  Only declare
-     * failure if neither variant mounts the partition.
-     */
+    /* Remount target filesystem read-write using APFS first with HFS fallback. */
     {
         int apfs_rc = -1;
         int hfs_rc  = -1;
@@ -121,15 +147,12 @@ path_a_jailbreak(device_info_t *dev)
         }
     }
 
-    /*
-     * nvram auto-boot=false is advisory: some ramdisks lack an nvram
-     * helper, so a non-zero exit is logged and ignored.
-     */
+    /* Boot parameter adjustment is advisory if helper is absent. */
     run_optional(sess, "nvram", "/usr/bin/nvram auto-boot=false");
 
-    /* AMFI patch.  Honours TR4MPASS_JBINIT_PATCHER if set. */
+    /* Policy patch command; honours TR4MPASS_JBINIT_PATCHER when set. */
     {
-        const char *jb = getenv("TR4MPASS_JBINIT_PATCHER");
+        const char *jb = get_env_var("TR4MPASS_JBINIT_PATCHER");
         const char *cmd = (jb && *jb)
             ? jb
             : "/usr/bin/jbinit --patch-amfi /mnt1/usr/lib/dyld";
@@ -137,7 +160,7 @@ path_a_jailbreak(device_info_t *dev)
             goto done;
     }
 
-    /* Verify mobileactivationd is reachable on disk. */
+    /* Verify target binary path is present. */
     if (run_required(sess, "verify-mad",
                      "ls -la " MAD_REMOTE_PATH) != 0)
         goto done;
@@ -149,7 +172,7 @@ done:
     return rc;
 }
 
-static off_t
+static int64_t
 file_size_of(const char *path)
 {
     struct stat st;
@@ -157,7 +180,7 @@ file_size_of(const char *path)
         return -1;
     if (!S_ISREG(st.st_mode))
         return -1;
-    return st.st_size;
+    return (int64_t)st.st_size;
 }
 
 int
@@ -170,7 +193,7 @@ path_a_replace_mobileactivationd(device_info_t *dev)
 
     (void)dev;
 
-    patched = getenv("TR4MPASS_PATCHED_MAD");
+    patched = get_env_var("TR4MPASS_PATCHED_MAD");
     if (!patched || !*patched) {
         log_error("path_a_ssh: TR4MPASS_PATCHED_MAD is not set");
         return -1;
