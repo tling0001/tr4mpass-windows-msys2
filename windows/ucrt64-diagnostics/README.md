@@ -14,26 +14,24 @@ modules. It does **not**:
 
 ## Build with MSYS2 UCRT64
 
-Open the **MSYS2 UCRT64** terminal and install the compiler if needed:
+Open the **MSYS2 UCRT64** terminal. Install GCC and Make if needed:
 
-\`\`\`bash
-pacman -S --needed mingw-w64-ucrt-x86_64-gcc
-\`\`\`
+    pacman -S --needed make mingw-w64-ucrt-x86_64-gcc
 
-From the repository root:
+From the repository root, build the diagnostic utility:
 
-\`\`\`bash
-gcc -std=c11 -Wall -Wextra -Wpedantic -O2 \\
-  windows/ucrt64-diagnostics/device_inventory.c \\
-  -o windows/ucrt64-diagnostics/device_inventory.exe \\
-  -lsetupapi
-\`\`\`
+    make -C windows/ucrt64-diagnostics
 
 Run it:
 
-\`\`\`bash
-./windows/ucrt64-diagnostics/device_inventory.exe
-\`\`\`
+    ./windows/ucrt64-diagnostics/device_inventory.exe
+
+Clean the generated executable:
+
+    make -C windows/ucrt64-diagnostics clean
+
+The build uses the Windows SetupAPI library (linker flag `-lsetupapi`).
+It does not require the main application's third-party libraries.
 
 The result depends on the Windows USB driver and Plug and Play metadata. A
 missing entry is not proof that the cable, device, or USB connection is faulty.
